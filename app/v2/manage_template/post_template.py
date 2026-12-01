@@ -8,6 +8,7 @@ from app import api_user, authenticated_service, redis_store
 from app.dao import templates_dao
 from app.dao.template_categories_dao import dao_get_all_template_categories, dao_get_template_category_by_id
 from app.dao.template_folder_dao import dao_get_template_folder_by_id_and_service_id
+from app.email_branding.selection import prepare_template_branding
 from app.models import EMAIL_TYPE, SMS_TYPE, ApiKeyPermission, Template
 from app.notifications.validators import service_has_permission
 from app.schema_validation import validate
@@ -46,6 +47,7 @@ def post_manage_template():
         raise
 
     folder = _validate_parent_folder(data)
+    prepare_template_branding(data, authenticated_service)
     template = Template.from_json(
         {
             **data,

@@ -272,6 +272,7 @@ class ServiceSchema(BaseSchema, UUIDsAsStringsMixin):
     permissions = fields.Method("serialize_service_permissions", "deserialize_service_permissions")
     email_branding = field_for(models.Service, "email_branding")
     default_branding_is_french = field_for(models.Service, "default_branding_is_french")
+    default_header_email_branding_id = fields.UUID(allow_none=True)
     organisation = field_for(models.Service, "organisation")
     override_flag = False
     letter_contact_block = fields.Method(serialize="get_letter_contact")
@@ -420,6 +421,7 @@ class TemplateSchema(BaseTemplateSchema):
     updated_at = FlexibleDateTime()
     text_direction_rtl = field_for(models.Template, "text_direction_rtl")
     use_custom_unsubscribe_url = field_for(models.Template, "use_custom_unsubscribe_url")
+    header_email_branding_id = fields.UUID(allow_none=True)
 
     def get_is_precompiled_letter(self, template):
         return template.is_precompiled_letter
@@ -442,6 +444,7 @@ class ReducedTemplateSchema(TemplateSchema):
 
 
 class TemplateHistorySchema(BaseSchema):
+    header_email_branding_id = fields.UUID(allow_none=True)
     reply_to = fields.Method("get_reply_to", allow_none=True)
     reply_to_text = fields.Method("get_reply_to_text", allow_none=True)
     process_type = field_for(models.Template, "process_type_column")
@@ -826,6 +829,8 @@ class ServiceHistorySchema(Schema):
     created_by_id = fields.UUID()
     version = fields.Integer()
     sensitive_service = fields.Boolean()
+    default_header_type = fields.String(allow_none=True)
+    default_header_email_branding_id = fields.UUID(allow_none=True)
 
 
 class ApiKeyHistorySchema(Schema):

@@ -3,7 +3,7 @@ import json
 import os
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 from urllib.parse import parse_qs, urlencode, urlparse
 from uuid import UUID
 
@@ -35,6 +35,7 @@ from app.aws.metrics import put_international_sms_metric
 from app.celery.research_mode_tasks import send_email_response, send_sms_response
 from app.clients.sms import SmsSendingVehicles
 from app.config import Config
+from app.dao.email_branding_dao import dao_get_email_branding_by_id
 from app.dao.files_dao import dao_get_ready_files_by_template_id
 from app.dao.notifications_dao import dao_update_notification
 from app.dao.provider_details_dao import (
@@ -44,6 +45,7 @@ from app.dao.provider_details_dao import (
 from app.dao.template_categories_dao import dao_get_template_category_by_id
 from app.dao.templates_dao import dao_get_template_by_id
 from app.delivery.bounce_rate import check_service_over_bounce_rate
+from app.email_branding.selection import get_service_default_header
 from app.exceptions import (
     DocumentDownloadException,
     InvalidUrlException,
@@ -71,6 +73,8 @@ from app.models import (
     BounceRateStatus,
     Notification,
     Service,
+    Template,
+    TemplateHistory,
 )
 from app.utils import get_logo_url, is_blank
 
@@ -564,7 +568,7 @@ def send_email_to_provider(notification: Notification):
         jinja_path=debug_template_path,
         allow_html=is_service_allowed_html(service),
         asset_domain=current_app.config["ASSET_DOMAIN"],
-        **get_html_email_options(service),
+        **get_html_email_options(service, template_obj),
     )
 
     plain_text_email = PlainTextEmailTemplate(template_dict, values=personalisation_data)
@@ -708,7 +712,34 @@ def provider_to_use(
     return clients.get_client_by_name_and_type(active_providers_in_order[0].identifier, notification_type)
 
 
-def get_html_email_options(service: Service):
+def get_html_email_options(service: Service, template: Template | TemplateHistory | None = None):
+    if template is None or not current_app.config["FF_TEMPLATE_EMAIL_BRANDING"]:
+        return _get_legacy_html_email_options(service)
+
+    options = _get_template_header_options(service, template)
+    if template.footer_type is not None:
+        options["show_footer"] = template.footer_type == "wordmark"
+    return options
+
+
+def _get_template_header_options(service: Service, template: Template | TemplateHistory):
+    if template.header_type is None:
+        return _get_legacy_html_email_options(service)
+
+    header_type = str(template.header_type)
+    branding_id = cast(UUID | None, template.header_email_branding_id)
+    if header_type == "inherit":
+        header_type, branding_id = get_service_default_header(service)
+    if header_type == "custom":
+        return _get_branding_html_email_options(dao_get_email_branding_by_id(branding_id))
+    return {
+        "fip_banner_english": header_type == "gc_en",
+        "fip_banner_french": header_type == "gc_fr",
+        "show_header": header_type != "none",
+    }
+
+
+def _get_legacy_html_email_options(service: Service):
     if service.email_branding is None:
         if service.default_branding_is_french is True:
             return {
@@ -727,18 +758,22 @@ def get_html_email_options(service: Service):
                 "alt_text_fr": None,
             }
 
-    logo_url = get_logo_url(service.email_branding.logo) if service.email_branding.logo else None
+    return _get_branding_html_email_options(service.email_branding)
+
+
+def _get_branding_html_email_options(branding):
+    logo_url = get_logo_url(branding.logo) if branding.logo else None
 
     return {
-        "fip_banner_english": service.email_branding.brand_type == BRANDING_BOTH_EN,
-        "fip_banner_french": service.email_branding.brand_type == BRANDING_BOTH_FR,
-        "logo_with_background_colour": service.email_branding.brand_type == BRANDING_ORG_BANNER_NEW,
-        "brand_colour": service.email_branding.colour,
+        "fip_banner_english": branding.brand_type == BRANDING_BOTH_EN,
+        "fip_banner_french": branding.brand_type == BRANDING_BOTH_FR,
+        "logo_with_background_colour": branding.brand_type == BRANDING_ORG_BANNER_NEW,
+        "brand_colour": branding.colour,
         "brand_logo": logo_url,
-        "brand_text": service.email_branding.text,
-        "brand_name": service.email_branding.name,
-        "alt_text_en": service.email_branding.alt_text_en,
-        "alt_text_fr": service.email_branding.alt_text_fr,
+        "brand_text": branding.text,
+        "brand_name": branding.name,
+        "alt_text_en": branding.alt_text_en,
+        "alt_text_fr": branding.alt_text_fr,
     }
 
 
