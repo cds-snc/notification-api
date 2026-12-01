@@ -2815,8 +2815,8 @@ werkzeug = "3.1.6"
 [package.source]
 type = "git"
 url = "https://github.com/cds-snc/notifier-utils.git"
-reference = "feat/make-branding-more-flexible"
-resolved_reference = "7d13de579ba134acfe0dc1a84b7af7825d0eede5"
+reference = "54.2.0"
+resolved_reference = "b5f50b67d8d3fecb3ebe316904766715b63e65bb"
 
 [[package]]
 name = "opentelemetry-api"
@@ -5108,4 +5108,4 @@ testing = ["coverage[toml]", "zope.event", "zope.testing"]
 [metadata]
 lock-version = "2.0"
 python-versions = "~3.12.7"
-content-hash = "efe896eef6491fb1335f66664489d81c5eb429874ba17e0d991825060de86974"
+content-hash = "49fdf5b38841f499a910fbb43a0497935bddeb7e42cc948af8f892973bba4310"
