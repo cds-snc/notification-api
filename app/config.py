@@ -182,6 +182,7 @@ class Config(object):
     # Enables the /v2/reports API endpoints. Off by default so the feature stays hidden in production until launch.
     FF_REPORT_API = env.bool("FF_REPORT_API", False)
     FF_SMS_RATELIMIT = env.bool("FF_SMS_RATELIMIT", False)
+    FF_TEMPLATE_EMAIL_BRANDING = env.bool("FF_TEMPLATE_EMAIL_BRANDING", False)
     # Always on. No longer read by this app, but notifications-utils (annual_limit client) still checks this key
     # (default False), so it must stay True until that library drops the check.
     FF_USE_BILLABLE_UNITS = True
