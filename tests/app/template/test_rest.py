@@ -16,7 +16,7 @@ from PyPDF2.utils import PdfReadError
 
 from app.dao.organisation_dao import dao_update_organisation
 from app.dao.service_permissions_dao import dao_add_service_permission
-from app.dao.templates_dao import dao_get_template_by_id, dao_redact_template
+from app.dao.templates_dao import dao_get_template_by_id, dao_redact_template, dao_update_template
 from app.models import EMAIL_TYPE, LETTER_TYPE, SMS_TYPE, Template, TemplateHistory
 from app.template.rest import should_template_be_redacted
 from tests import create_authorization_header
@@ -27,6 +27,7 @@ from tests.app.conftest import (
     create_sample_template_without_sms_permission,
 )
 from tests.app.db import (
+    create_email_branding,
     create_letter_contact,
     create_notification,
     create_organisation,
@@ -1923,3 +1924,103 @@ def test_template_can_be_created_with_text_direction(
     response = admin_request.post("template.create_template", service_id=service.id, _data=template_data, _expected_status=201)
 
     assert response["data"]["text_direction_rtl"] == expected_text_direction
+
+
+def _post_email_template(client, service, user, category, **extra):
+    data = {
+        "name": "branded",
+        "template_type": EMAIL_TYPE,
+        "subject": "subject",
+        "content": "content",
+        "service": str(service.id),
+        "created_by": str(user.id),
+        "template_category_id": str(category.id),
+        **extra,
+    }
+    return client.post(
+        f"/service/{service.id}/template",
+        headers=[("Content-Type", "application/json"), create_authorization_header()],
+        data=json.dumps(data),
+    )
+
+
+def test_create_email_template_defaults_to_service_header_and_wordmark(client, sample_user, sample_template_category):
+    service = create_service(service_permissions=[EMAIL_TYPE])
+    service.default_header_type = "gc_fr"
+
+    response = _post_email_template(client, service, sample_user, sample_template_category)
+
+    assert response.status_code == 201
+    data = response.json["data"]
+    assert (data["header_type"], data["header_email_branding_id"], data["footer_type"]) == ("gc_fr", None, "wordmark")
+    history = TemplateHistory.query.filter_by(id=data["id"], version=1).one()
+    assert (history.header_type, history.footer_type) == ("gc_fr", "wordmark")
+
+
+@pytest.mark.parametrize("header_type", ["none", "inherit", "gc_en"])
+def test_create_email_template_accepts_explicit_header_and_no_footer(client, sample_user, sample_template_category, header_type):
+    service = create_service(service_permissions=[EMAIL_TYPE])
+
+    response = _post_email_template(
+        client, service, sample_user, sample_template_category, header_type=header_type, footer_type="none"
+    )
+
+    assert response.status_code == 201
+    assert response.json["data"]["header_type"] == header_type
+    assert response.json["data"]["footer_type"] == "none"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"header_type": "custom"},
+        {"header_type": "rainbow"},
+        {"footer_type": "huge"},
+        {"header_type": "custom", "header_email_branding_id": "11111111-1111-1111-1111-111111111111"},
+    ],
+)
+def test_create_email_template_rejects_invalid_branding(client, sample_user, sample_template_category, extra):
+    service = create_service(service_permissions=[EMAIL_TYPE])
+
+    response = _post_email_template(client, service, sample_user, sample_template_category, **extra)
+
+    assert response.status_code == 400
+
+
+def test_update_template_header_creates_new_version_and_history(client, sample_user):
+    service = create_service(service_permissions=[EMAIL_TYPE])
+    template = create_template(service, template_type=EMAIL_TYPE)
+
+    response = client.post(
+        f"/service/{service.id}/template/{template.id}",
+        headers=[("Content-Type", "application/json"), create_authorization_header()],
+        data=json.dumps({"header_type": "none", "footer_type": "none", "created_by": str(sample_user.id)}),
+    )
+
+    assert response.status_code == 200
+    assert response.json["data"]["version"] == 2
+    history = TemplateHistory.query.filter_by(id=template.id, version=2).one()
+    assert (history.header_type, history.footer_type) == ("none", "none")
+
+
+def test_update_template_preserves_legacy_branding_on_unrelated_edit(client, sample_user):
+    service = create_service(service_permissions=[EMAIL_TYPE])
+    template = create_template(service, template_type=EMAIL_TYPE)
+    legacy = create_email_branding(name="legacy logo")
+    legacy.brand_type = "both_english"
+    legacy_id = legacy.id
+    template.header_type = "custom"
+    template.header_email_branding_id = legacy_id
+    template.footer_type = "wordmark"
+    dao_update_template(template)
+
+    response = client.post(
+        f"/service/{service.id}/template/{template.id}",
+        headers=[("Content-Type", "application/json"), create_authorization_header()],
+        data=json.dumps({"content": "new content", "created_by": str(sample_user.id)}),
+    )
+
+    assert response.status_code == 200
+    assert response.json["data"]["header_type"] == "custom"
+    assert response.json["data"]["header_email_branding_id"] == str(legacy_id)
+    assert response.json["data"]["footer_type"] == "wordmark"

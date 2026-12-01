@@ -6,7 +6,7 @@ from tests import create_authorization_header
 from tests.app.db import create_template_folder
 
 from app import db
-from app.models import EMAIL_TYPE, SMS_TYPE, template_folder_map
+from app.models import EMAIL_TYPE, SMS_TYPE, Template, template_folder_map
 
 
 class TestPostTemplateV2ManageTemplate:
@@ -42,6 +42,30 @@ class TestPostTemplateV2ManageTemplate:
         assert data["type"] == payload["template_type"]
         assert data["body"] == payload["content"]
         assert data["subject"] is None
+
+    def test_post_email_template_applies_service_header_and_wordmark_defaults(
+        self, client, sample_service, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        sample_service.default_header_type = "gc_fr"
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "Branded API Template",
+            "template_type": EMAIL_TYPE,
+            "subject": "Subject",
+            "content": "Hello from API",
+            "template_category_id": str(sample_template_category.id),
+        }
+
+        response = client.post(
+            "/v2/manage-template",
+            data=json.dumps(payload),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 201
+        assert "header_type" not in json.loads(response.get_data(as_text=True))
+        template = Template.query.filter_by(name="Branded API Template").one()
+        assert (template.header_type, template.header_email_branding_id, template.footer_type) == ("gc_fr", None, "wordmark")
 
     def test_post_template_returns_403_without_manage_templates_permission(
         self, client, sample_template_category, create_api_key_no_perm
