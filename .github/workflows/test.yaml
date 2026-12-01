@@ -119,7 +119,7 @@ jobs:
         cp -f .env.example .env
 
     - name: Checks for new endpoints against AWS WAF rules
-      uses: cds-snc/notification-utils/.github/actions/waffles@4bb3a5630d9503a004250c619a6deb2e7755e12d # 54.1.1
+      uses: cds-snc/notification-utils/.github/actions/waffles@b5f50b67d8d3fecb3ebe316904766715b63e65bb # 54.2.0
       with:
         app-loc: '/github/workspace'
         app-libs: '/github/workspace/env/site-packages'

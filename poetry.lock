@@ -2779,7 +2779,7 @@ requests = ">=2.0.0"
 
 [[package]]
 name = "notifications-utils"
-version = "54.1.1"
+version = "54.2.0"
 description = "Shared python code for Notification - Provides logging utils etc."
 optional = false
 python-versions = "~3.12.7"
@@ -2815,8 +2815,8 @@ werkzeug = "3.1.6"
 [package.source]
 type = "git"
 url = "https://github.com/cds-snc/notifier-utils.git"
-reference = "54.1.1"
-resolved_reference = "4bb3a5630d9503a004250c619a6deb2e7755e12d"
+reference = "54.2.0"
+resolved_reference = "b5f50b67d8d3fecb3ebe316904766715b63e65bb"
 
 [[package]]
 name = "opentelemetry-api"
@@ -5108,4 +5108,4 @@ testing = ["coverage[toml]", "zope.event", "zope.testing"]
 [metadata]
 lock-version = "2.0"
 python-versions = "~3.12.7"
-content-hash = "f732f3d8fd0d588f1725071d1db416ec5a5fbb5bb6e6accc4ba3741ce0042c11"
+content-hash = "49fdf5b38841f499a910fbb43a0497935bddeb7e42cc948af8f892973bba4310"
