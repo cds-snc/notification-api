@@ -1005,17 +1005,17 @@ def test_get_html_email_options_renders_custom_template_header(notify_api, sampl
     assert options["show_footer"] is False
 
 
-def test_get_html_email_options_inherit_follows_current_service_default(notify_api, sample_service, branded_email_template):
-    branded_email_template.header_type = "inherit"
+def test_template_header_is_unchanged_when_service_default_changes(notify_api, sample_service, branded_email_template):
+    branded_email_template.header_type = "gc_fr"
     branded_email_template.footer_type = "wordmark"
 
     with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
-        french = send_to_providers.get_html_email_options(sample_service, branded_email_template)
+        before = send_to_providers.get_html_email_options(sample_service, branded_email_template)
         sample_service.default_header_type = "gc_en"
-        english = send_to_providers.get_html_email_options(sample_service, branded_email_template)
+        after = send_to_providers.get_html_email_options(sample_service, branded_email_template)
 
-    assert french["fip_banner_french"] is True
-    assert english["fip_banner_english"] is True
+    assert before["fip_banner_french"] is True
+    assert after["fip_banner_french"] is True
 
 
 def test_get_html_email_renderer_prepends_logo_path(notify_api):

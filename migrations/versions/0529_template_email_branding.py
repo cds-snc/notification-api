@@ -17,7 +17,7 @@ def upgrade():
         service = table.startswith("services")
         header = "default_header_type" if service else "header_type"
         branding = "default_header_email_branding_id" if service else "header_email_branding_id"
-        values = "'gc_en', 'gc_fr', 'custom'" if service else "'gc_en', 'gc_fr', 'custom', 'none', 'inherit'"
+        values = "'gc_en', 'gc_fr', 'custom'" if service else "'gc_en', 'gc_fr', 'custom', 'none'"
         op.add_column(table, sa.Column(header, sa.String(7), nullable=True))
         op.add_column(table, sa.Column(branding, postgresql.UUID(as_uuid=True), nullable=True))
         op.create_foreign_key(f"{table}_{branding}_fkey", table, "email_branding", [branding], ["id"])

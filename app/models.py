@@ -316,7 +316,7 @@ BRANDING_TYPES = [
 ]
 
 SERVICE_HEADER_TYPES = ("gc_en", "gc_fr", "custom")
-TEMPLATE_HEADER_TYPES = (*SERVICE_HEADER_TYPES, "none", "inherit")
+TEMPLATE_HEADER_TYPES = (*SERVICE_HEADER_TYPES, "none")
 EMAIL_FOOTER_TYPES = ("wordmark", "none")
 
 

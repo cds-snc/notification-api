@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 from flask import json
 from tests import create_authorization_header
-from tests.app.db import create_template_folder
+from tests.app.db import create_email_branding, create_organisation, create_template_folder
+from tests.conftest import set_config_values
 
 from app import db
 from app.models import EMAIL_TYPE, SMS_TYPE, Template, template_folder_map
@@ -44,7 +45,7 @@ class TestPostTemplateV2ManageTemplate:
         assert data["subject"] is None
 
     def test_post_email_template_applies_service_header_and_wordmark_defaults(
-        self, client, sample_service, sample_template_category, create_api_key_with_manage_api_perm
+        self, client, notify_api, sample_service, sample_template_category, create_api_key_with_manage_api_perm
     ):
         sample_service.default_header_type = "gc_fr"
         auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
@@ -56,16 +57,126 @@ class TestPostTemplateV2ManageTemplate:
             "template_category_id": str(sample_template_category.id),
         }
 
-        response = client.post(
-            "/v2/manage-template",
-            data=json.dumps(payload),
-            headers=[("Content-Type", "application/json"), auth_header],
-        )
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
+            response = client.post(
+                "/v2/manage-template",
+                data=json.dumps(payload),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
 
         assert response.status_code == 201
-        assert "header_type" not in json.loads(response.get_data(as_text=True))
+        data = json.loads(response.get_data(as_text=True))
+        assert data["header_type"] == "gc_fr"
+        assert data["header_email_branding_id"] is None
+        assert data["footer_type"] == "wordmark"
         template = Template.query.filter_by(name="Branded API Template").one()
         assert (template.header_type, template.header_email_branding_id, template.footer_type) == ("gc_fr", None, "wordmark")
+
+    def test_post_email_template_accepts_explicit_branding_when_feature_enabled(
+        self, client, notify_api, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "Explicit Branding API Template",
+            "template_type": EMAIL_TYPE,
+            "subject": "Subject",
+            "content": "Hello from API",
+            "template_category_id": str(sample_template_category.id),
+            "header_type": "none",
+            "footer_type": "none",
+        }
+
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
+            response = client.post(
+                "/v2/manage-template",
+                data=json.dumps(payload),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+
+        assert response.status_code == 201
+        data = json.loads(response.get_data(as_text=True))
+        assert (data["header_type"], data["header_email_branding_id"], data["footer_type"]) == ("none", None, "none")
+
+    def test_post_rejects_branding_fields_when_feature_disabled(
+        self, client, notify_api, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "Flagged Branding API Template",
+            "template_type": EMAIL_TYPE,
+            "subject": "Subject",
+            "content": "Hello from API",
+            "template_category_id": str(sample_template_category.id),
+            "header_type": "none",
+        }
+
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": False}):
+            response = client.post(
+                "/v2/manage-template",
+                data=json.dumps(payload),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+
+        assert response.status_code == 400
+
+    def test_post_email_template_accepts_available_custom_branding_when_feature_enabled(
+        self, client, notify_api, sample_service, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        organisation = create_organisation(name="v2 branding organisation")
+        sample_service.organisation_id = organisation.id
+        branding_id = create_email_branding(name="v2 custom branding", organisation_id=organisation.id).id
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "Custom Branding API Template",
+            "template_type": EMAIL_TYPE,
+            "subject": "Subject",
+            "content": "Hello from API",
+            "template_category_id": str(sample_template_category.id),
+            "header_type": "custom",
+            "header_email_branding_id": str(branding_id),
+            "footer_type": "none",
+        }
+
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
+            response = client.post(
+                "/v2/manage-template",
+                data=json.dumps(payload),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+
+        assert response.status_code == 201
+        data = json.loads(response.get_data(as_text=True))
+        assert data["header_type"] == "custom"
+        assert data["header_email_branding_id"] == str(branding_id)
+        assert data["footer_type"] == "none"
+
+    def test_post_email_template_hides_branding_response_when_feature_disabled(
+        self, client, notify_api, sample_service, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        sample_service.default_header_type = "gc_fr"
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "Hidden Branding API Template",
+            "template_type": EMAIL_TYPE,
+            "subject": "Subject",
+            "content": "Hello from API",
+            "template_category_id": str(sample_template_category.id),
+        }
+
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": False}):
+            response = client.post(
+                "/v2/manage-template",
+                data=json.dumps(payload),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+
+        assert response.status_code == 201
+        data = json.loads(response.get_data(as_text=True))
+        assert "header_type" not in data
+        assert "header_email_branding_id" not in data
+        assert "footer_type" not in data
+        template = Template.query.filter_by(name="Hidden Branding API Template").one()
+        assert (template.header_type, template.footer_type) == ("gc_fr", "wordmark")
 
     def test_post_template_returns_403_without_manage_templates_permission(
         self, client, sample_template_category, create_api_key_no_perm

@@ -65,7 +65,7 @@ class TestPrepareTemplateBranding:
         assert data["header_type"] == "none"
         assert data["footer_type"] == "none"
 
-    @pytest.mark.parametrize("header_type", ["gc_en", "gc_fr", "none", "inherit"])
+    @pytest.mark.parametrize("header_type", ["gc_en", "gc_fr", "none"])
     def test_non_custom_headers_are_accepted(self, sample_service, header_type):
         data = {"template_type": EMAIL_TYPE, "header_type": header_type, "header_email_branding_id": None}
         prepare_template_branding(data, sample_service)

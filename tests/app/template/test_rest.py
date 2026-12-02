@@ -1957,7 +1957,7 @@ def test_create_email_template_defaults_to_service_header_and_wordmark(client, s
     assert (history.header_type, history.footer_type) == ("gc_fr", "wordmark")
 
 
-@pytest.mark.parametrize("header_type", ["none", "inherit", "gc_en"])
+@pytest.mark.parametrize("header_type", ["none", "gc_en"])
 def test_create_email_template_accepts_explicit_header_and_no_footer(client, sample_user, sample_template_category, header_type):
     service = create_service(service_permissions=[EMAIL_TYPE])
 

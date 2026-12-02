@@ -45,7 +45,6 @@ from app.dao.provider_details_dao import (
 from app.dao.template_categories_dao import dao_get_template_category_by_id
 from app.dao.templates_dao import dao_get_template_by_id
 from app.delivery.bounce_rate import check_service_over_bounce_rate
-from app.email_branding.selection import get_service_default_header
 from app.exceptions import (
     DocumentDownloadException,
     InvalidUrlException,
@@ -728,8 +727,6 @@ def _get_template_header_options(service: Service, template: Template | Template
 
     header_type = str(template.header_type)
     branding_id = cast(UUID | None, template.header_email_branding_id)
-    if header_type == "inherit":
-        header_type, branding_id = get_service_default_header(service)
     if header_type == "custom":
         return _get_branding_html_email_options(dao_get_email_branding_by_id(branding_id))
     return {
