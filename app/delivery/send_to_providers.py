@@ -3,7 +3,7 @@ import json
 import os
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 from uuid import UUID
 
@@ -35,7 +35,6 @@ from app.aws.metrics import put_international_sms_metric
 from app.celery.research_mode_tasks import send_email_response, send_sms_response
 from app.clients.sms import SmsSendingVehicles
 from app.config import Config
-from app.dao.email_branding_dao import dao_get_email_branding_by_id
 from app.dao.files_dao import dao_get_ready_files_by_template_id
 from app.dao.notifications_dao import dao_update_notification
 from app.dao.provider_details_dao import (
@@ -549,7 +548,11 @@ def send_email_to_provider(notification: Notification):
     attachments = attachments + template_attachments
     personalisation_data = _normalise_file_personalisation(personalisation_data)
 
-    template_obj = dao_get_template_by_id(notification.template_id, notification.template_version)
+    template_obj = dao_get_template_by_id(
+        notification.template_id,
+        notification.template_version,
+        load_email_branding=current_app.config["FF_TEMPLATE_EMAIL_BRANDING"],
+    )
     template_dict = template_obj.__dict__
     template_dict["process_type"] = template_obj.process_type
 
@@ -726,9 +729,8 @@ def _get_template_header_options(service: Service, template: Template | Template
         return _get_legacy_html_email_options(service)
 
     header_type = str(template.header_type)
-    branding_id = cast(UUID | None, template.header_email_branding_id)
     if header_type == "custom":
-        return _get_branding_html_email_options(dao_get_email_branding_by_id(branding_id))
+        return _get_branding_html_email_options(template.header_email_branding)
     return {
         "fip_banner_english": header_type == "gc_en",
         "fip_banner_french": header_type == "gc_fr",
