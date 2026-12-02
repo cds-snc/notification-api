@@ -48,6 +48,9 @@ def _create_template_history_row(template):
             "hidden": template.hidden,
             "text_direction_rtl": template.text_direction_rtl,
             "use_custom_unsubscribe_url": template.use_custom_unsubscribe_url,
+            "header_type": template.header_type,
+            "header_email_branding_id": template.header_email_branding_id,
+            "footer_type": template.footer_type,
         }
     )
 

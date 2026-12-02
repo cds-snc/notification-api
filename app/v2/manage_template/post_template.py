@@ -8,6 +8,7 @@ from app import api_user, authenticated_service, redis_store
 from app.dao import templates_dao
 from app.dao.template_categories_dao import dao_get_all_template_categories, dao_get_template_category_by_id
 from app.dao.template_folder_dao import dao_get_template_folder_by_id_and_service_id
+from app.email_branding.selection import prepare_template_branding
 from app.models import EMAIL_TYPE, SMS_TYPE, ApiKeyPermission, Template
 from app.notifications.validators import service_has_permission
 from app.schema_validation import validate
@@ -20,7 +21,7 @@ from app.v2.errors import (
 )
 from app.v2.manage_template import v2_manage_template_blueprint
 from app.v2.manage_template.get_template import _serialize_template
-from app.v2.manage_template.template_schemas import post_manage_template_request
+from app.v2.manage_template.template_schemas import get_post_request_schema
 
 
 @v2_manage_template_blueprint.route("", methods=["POST"])
@@ -29,7 +30,7 @@ def post_manage_template():
         raise ForbiddenError(message="This API key does not have permission to manage templates.")
 
     try:
-        data = validate(request.get_json() or {}, post_manage_template_request)
+        data = validate(request.get_json() or {}, get_post_request_schema())
     except ValidationError as e:
         if "template_category_id" in str(e):
             return _template_category_error_response(
@@ -46,6 +47,7 @@ def post_manage_template():
         raise
 
     folder = _validate_parent_folder(data)
+    prepare_template_branding(data, authenticated_service)
     template = Template.from_json(
         {
             **data,
