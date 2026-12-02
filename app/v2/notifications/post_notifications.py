@@ -281,6 +281,7 @@ def post_notification(notification_type: NotificationType):
             status_code=415,
         )
 
+    form = None
     if notification_type == EMAIL_TYPE:
         form = validate(request_json, post_email_request)
     elif notification_type == SMS_TYPE:
