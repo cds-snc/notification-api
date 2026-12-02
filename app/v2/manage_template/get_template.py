@@ -1,4 +1,4 @@
-from flask import jsonify
+from flask import current_app, jsonify
 
 from app import DATETIME_FORMAT, api_user, authenticated_service
 from app.dao import templates_dao
@@ -23,7 +23,7 @@ def get_template_by_id_enhanced(template_id):
 def _serialize_template(template) -> dict:
     folder_id = str(template.folder.id) if template.folder else None
 
-    return {
+    data = {
         "id": str(template.id),
         "service_id": str(template.service_id),
         "service_name": template.service.name,
@@ -41,3 +41,8 @@ def _serialize_template(template) -> dict:
         "folder_id": folder_id,
         "archived": template.archived,
     }
+    if current_app.config["FF_TEMPLATE_EMAIL_BRANDING"]:
+        data["header_type"] = template.header_type
+        data["header_email_branding_id"] = str(template.header_email_branding_id) if template.header_email_branding_id else None
+        data["footer_type"] = template.footer_type
+    return data
