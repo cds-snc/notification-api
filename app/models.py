@@ -315,6 +315,10 @@ BRANDING_TYPES = [
     BRANDING_NO_BRANDING,
 ]
 
+SERVICE_HEADER_TYPES = ("gc_en", "gc_fr", "custom")
+TEMPLATE_HEADER_TYPES = (*SERVICE_HEADER_TYPES, "none")
+EMAIL_FOOTER_TYPES = ("wordmark", "none")
+
 
 class BrandingTypes(BaseModel):
     __tablename__ = "branding_type"
@@ -608,6 +612,16 @@ class Service(BaseModel, Versioned):
     created_by_id = db.Column(UUID(as_uuid=True), db.ForeignKey("users.id"), index=True, nullable=False)
     created_by = db.relationship("User", foreign_keys=[created_by_id])
     default_branding_is_french = db.Column(db.Boolean, index=False, unique=False, nullable=False, default=False)
+    default_header_type = db.Column(
+        db.Enum(*SERVICE_HEADER_TYPES, name="service_header_type", native_enum=False, create_constraint=True),
+        CheckConstraint(
+            "(default_header_type = 'custom' AND default_header_email_branding_id IS NOT NULL) OR "
+            "((default_header_type IS NULL OR default_header_type != 'custom') AND default_header_email_branding_id IS NULL)",
+            name="service_header_branding",
+        ),
+        nullable=True,
+    )
+    default_header_email_branding_id = db.Column(UUID(as_uuid=True), db.ForeignKey("email_branding.id"), nullable=True)
     prefix_sms = db.Column(db.Boolean, nullable=False, default=True)
     organisation_type = db.Column(
         db.String(255),
@@ -1229,6 +1243,24 @@ class TemplateBase(BaseModel):
     postage = db.Column(db.String, nullable=True)
     text_direction_rtl = db.Column(db.Boolean, nullable=False, default=False)
     use_custom_unsubscribe_url = db.Column(db.Boolean, nullable=False, default=False)
+    header_type = db.Column(
+        db.Enum(*TEMPLATE_HEADER_TYPES, name="template_header_type", native_enum=False, create_constraint=True),
+        CheckConstraint(
+            "(header_type = 'custom' AND header_email_branding_id IS NOT NULL) OR "
+            "((header_type IS NULL OR header_type != 'custom') AND header_email_branding_id IS NULL)",
+            name="template_header_branding",
+        ),
+        nullable=True,
+    )
+    footer_type = db.Column(
+        db.Enum(*EMAIL_FOOTER_TYPES, name="email_footer_type", native_enum=False, create_constraint=True),
+        nullable=True,
+    )
+
+    @declared_attr
+    def header_email_branding_id(cls):
+        return db.Column(UUID(as_uuid=True), db.ForeignKey("email_branding.id"), nullable=True)
+
     CheckConstraint(
         """
         CASE WHEN template_type = 'letter' THEN
