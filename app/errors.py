@@ -1,5 +1,3 @@
-from typing import Any, List
-
 from flask import current_app, json, jsonify
 from jsonschema import ValidationError as JsonSchemaValidationError
 from marshmallow import ValidationError
@@ -8,37 +6,12 @@ from sqlalchemy.exc import DataError
 from sqlalchemy.orm.exc import NoResultFound
 
 from app.authentication.auth import AuthError
-from app.exceptions import ArchiveValidationError
+from app.exceptions import ArchiveValidationError, InvalidRequest
 
 
 class VirusScanError(Exception):
     def __init__(self, message):
         super().__init__(message)
-
-
-class InvalidRequest(Exception):
-    code: Any = None
-    fields: List[Any] = []
-
-    def __init__(self, message, status_code):
-        super().__init__()
-        self.message = message
-        self.status_code = status_code
-
-    def to_dict(self):
-        return {"result": "error", "message": self.message}
-
-    def to_dict_v2(self):
-        """
-        Version 2 of the public api error response.
-        """
-        return {
-            "status_code": self.status_code,
-            "errors": [{"error": self.__class__.__name__, "message": self.message}],
-        }
-
-    def __str__(self):
-        return str(self.to_dict())
 
 
 class CannotRemoveUserError(InvalidRequest):
