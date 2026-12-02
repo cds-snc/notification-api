@@ -8,15 +8,16 @@ from unittest.mock import ANY, MagicMock, Mock, call
 import pytest
 from flask import current_app
 from notifications_utils.recipients import validate_and_format_phone_number
+from sqlalchemy import event
 
 import app
-from app import aws_sns_client
+from app import aws_sns_client, db
 from app.config import Config
 from app.dao import notifications_dao, provider_details_dao
 from app.dao.provider_details_dao import (
     dao_switch_sms_provider_to_provider_with_identifier,
 )
-from app.dao.templates_dao import dao_update_template
+from app.dao.templates_dao import dao_get_template_by_id, dao_update_template
 from app.delivery import send_to_providers
 from app.exceptions import (
     DocumentDownloadException,
@@ -1005,6 +1006,54 @@ def test_get_html_email_options_renders_custom_template_header(notify_api, sampl
     assert options["brand_name"] == "template logo"
     assert options["brand_text"] == "Template Logo"
     assert options["show_footer"] is False
+
+
+@pytest.mark.parametrize("historical", [False, True])
+@pytest.mark.parametrize("branding_enabled", [False, True])
+def test_custom_template_branding_is_loaded_in_template_query(
+    notify_api, sample_service, branded_email_template, historical, branding_enabled
+):
+    original_branding = create_email_branding(name="original logo")
+    current_branding = create_email_branding(name="current logo")
+    original_branding_id = original_branding.id
+    current_branding_id = current_branding.id
+    branded_email_template.header_type = "custom"
+    branded_email_template.header_email_branding_id = original_branding_id
+    branded_email_template.footer_type = "none"
+    dao_update_template(branded_email_template)
+    original_version = branded_email_template.version
+    branded_email_template.header_email_branding_id = current_branding_id
+    dao_update_template(branded_email_template)
+    template_id = branded_email_template.id
+    service_id = sample_service.id
+    db.session.remove()
+    service = db.session.get(Service, service_id)
+    legacy_options = send_to_providers.get_html_email_options(service)
+    statements = []
+
+    def record_statement(_connection, _cursor, statement, _parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    engines = {db.get_engine(bind="writer"), db.get_engine(bind="reader")}
+    for engine in engines:
+        event.listen(engine, "before_cursor_execute", record_statement)
+    try:
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": branding_enabled}):
+            template = dao_get_template_by_id(
+                template_id, original_version if historical else None, load_email_branding=branding_enabled
+            )
+            options = send_to_providers.get_html_email_options(service, template)
+        if branding_enabled:
+            assert options["brand_name"] == ("original logo" if historical else "current logo")
+            assert options["show_footer"] is False
+        else:
+            assert options == legacy_options
+        assert len(statements) == 1
+        assert ("JOIN email_branding" in statements[0]) is branding_enabled
+    finally:
+        for engine in engines:
+            event.remove(engine, "before_cursor_execute", record_statement)
 
 
 def test_template_header_is_unchanged_when_service_default_changes(notify_api, sample_service, branded_email_template):

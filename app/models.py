@@ -1261,6 +1261,10 @@ class TemplateBase(BaseModel):
     def header_email_branding_id(cls):
         return db.Column(UUID(as_uuid=True), db.ForeignKey("email_branding.id"), nullable=True)
 
+    @declared_attr
+    def header_email_branding(cls):
+        return db.relationship("EmailBranding", foreign_keys=[cls.header_email_branding_id], viewonly=True)
+
     CheckConstraint(
         """
         CASE WHEN template_type = 'letter' THEN
