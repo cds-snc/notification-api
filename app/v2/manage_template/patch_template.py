@@ -1,4 +1,4 @@
-from flask import jsonify, request
+from flask import current_app, jsonify, request
 from jsonschema import ValidationError
 from notifications_utils.clients.redis import template_version_cache_key
 from sqlalchemy.orm.exc import NoResultFound
@@ -7,6 +7,7 @@ from app import api_user, authenticated_service, redis_store
 from app.dao import templates_dao
 from app.dao.template_categories_dao import dao_get_template_category_by_id
 from app.dao.template_folder_dao import dao_get_template_folder_by_id_and_service_id
+from app.email_branding.selection import TEMPLATE_BRANDING_FIELDS, prepare_template_branding
 from app.models import ApiKeyPermission
 from app.schema_validation import validate
 from app.v2.errors import (
@@ -21,7 +22,7 @@ from app.v2.manage_template.post_template import (
     _raise_if_content_or_name_over_limit,
     _template_category_error_response,
 )
-from app.v2.manage_template.template_schemas import patch_manage_template_request
+from app.v2.manage_template.template_schemas import get_patch_request_schema
 from app.v2.template.template_schemas import get_template_by_id_request
 
 
@@ -33,7 +34,7 @@ def patch_manage_template(template_id):
     validate({"id": template_id}, get_template_by_id_request)
 
     try:
-        data = validate(request.get_json() or {}, patch_manage_template_request)
+        data = validate(request.get_json() or {}, get_patch_request_schema())
     except ValidationError as e:
         if "template_category_id" in str(e):
             return _template_category_error_response(
@@ -42,6 +43,8 @@ def patch_manage_template(template_id):
             )
         raise
     template = templates_dao.dao_get_template_by_id_and_service_id(template_id, authenticated_service.id)
+    if current_app.config["FF_TEMPLATE_EMAIL_BRANDING"]:
+        prepare_template_branding(data, authenticated_service, template)
 
     if "template_category_id" in data:
         try:
@@ -64,7 +67,10 @@ def patch_manage_template(template_id):
         else:
             template.folder = None
 
-    for field in ("name", "content", "subject", "template_category_id"):
+    fields = ["name", "content", "subject", "template_category_id"]
+    if current_app.config["FF_TEMPLATE_EMAIL_BRANDING"]:
+        fields.extend(TEMPLATE_BRANDING_FIELDS)
+    for field in fields:
         if field in data:
             setattr(template, field, data[field])
 

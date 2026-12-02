@@ -5,11 +5,67 @@ from notifications_utils.clients.redis import template_version_cache_key
 from sqlalchemy.orm.exc import NoResultFound
 from tests import create_authorization_header
 from tests.app.db import create_template
+from tests.conftest import set_config_values
 
-from app.models import EMAIL_TYPE, SMS_TYPE
+from app.models import EMAIL_TYPE, SMS_TYPE, TemplateHistory
 
 
 class TestPatchTemplateV2ManageTemplate:
+    def test_patch_template_updates_branding_and_versions_history_when_feature_enabled(
+        self, client, notify_api, sample_service, create_api_key_with_manage_api_perm
+    ):
+        template = create_template(sample_service, template_type=EMAIL_TYPE)
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
+            response = client.patch(
+                f"/v2/manage-template/{template.id}",
+                data=json.dumps({"header_type": "gc_fr", "footer_type": "none"}),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+            get_response = client.get(
+                f"/v2/manage-template/{template.id}",
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+
+        assert response.status_code == 200
+        data = json.loads(response.get_data(as_text=True))
+        assert (data["header_type"], data["header_email_branding_id"], data["footer_type"]) == ("gc_fr", None, "none")
+        assert data["version"] == 2
+        history = TemplateHistory.query.filter_by(id=template.id, version=2).one()
+        assert (history.header_type, history.footer_type) == ("gc_fr", "none")
+        assert json.loads(get_response.get_data(as_text=True))["header_type"] == "gc_fr"
+
+    def test_patch_rejects_branding_fields_when_feature_disabled(
+        self, client, notify_api, sample_service, create_api_key_with_manage_api_perm
+    ):
+        template = create_template(sample_service, template_type=EMAIL_TYPE)
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": False}):
+            response = client.patch(
+                f"/v2/manage-template/{template.id}",
+                data=json.dumps({"header_type": "none"}),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+
+        assert response.status_code == 400
+
+    def test_patch_rejects_branding_fields_for_sms_template(
+        self, client, notify_api, sample_service, create_api_key_with_manage_api_perm
+    ):
+        template = create_template(sample_service, template_type=SMS_TYPE)
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
+            response = client.patch(
+                f"/v2/manage-template/{template.id}",
+                data=json.dumps({"header_type": "none"}),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+
+        assert response.status_code == 400
+
     def test_patch_template_updates_name(self, client, sample_service, create_api_key_with_manage_api_perm):
         template = create_template(sample_service, template_type=SMS_TYPE)
         auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
