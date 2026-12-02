@@ -71,6 +71,8 @@ from app.models import (
     BounceRateStatus,
     Notification,
     Service,
+    Template,
+    TemplateHistory,
 )
 from app.utils import get_logo_url, is_blank
 
@@ -546,7 +548,11 @@ def send_email_to_provider(notification: Notification):
     attachments = attachments + template_attachments
     personalisation_data = _normalise_file_personalisation(personalisation_data)
 
-    template_obj = dao_get_template_by_id(notification.template_id, notification.template_version)
+    template_obj = dao_get_template_by_id(
+        notification.template_id,
+        notification.template_version,
+        load_email_branding=current_app.config["FF_TEMPLATE_EMAIL_BRANDING"],
+    )
     template_dict = template_obj.__dict__
     template_dict["process_type"] = template_obj.process_type
 
@@ -564,7 +570,7 @@ def send_email_to_provider(notification: Notification):
         jinja_path=debug_template_path,
         allow_html=is_service_allowed_html(service),
         asset_domain=current_app.config["ASSET_DOMAIN"],
-        **get_html_email_options(service),
+        **get_html_email_options(service, template_obj),
     )
 
     plain_text_email = PlainTextEmailTemplate(template_dict, values=personalisation_data)
@@ -708,7 +714,31 @@ def provider_to_use(
     return clients.get_client_by_name_and_type(active_providers_in_order[0].identifier, notification_type)
 
 
-def get_html_email_options(service: Service):
+def get_html_email_options(service: Service, template: Template | TemplateHistory | None = None):
+    if template is None or not current_app.config["FF_TEMPLATE_EMAIL_BRANDING"]:
+        return _get_legacy_html_email_options(service)
+
+    options = _get_template_header_options(service, template)
+    if template.footer_type is not None:
+        options["show_footer"] = template.footer_type == "wordmark"
+    return options
+
+
+def _get_template_header_options(service: Service, template: Template | TemplateHistory):
+    if template.header_type is None:
+        return _get_legacy_html_email_options(service)
+
+    header_type = str(template.header_type)
+    if header_type == "custom":
+        return _get_branding_html_email_options(template.header_email_branding)
+    return {
+        "fip_banner_english": header_type == "gc_en",
+        "fip_banner_french": header_type == "gc_fr",
+        "show_header": header_type != "none",
+    }
+
+
+def _get_legacy_html_email_options(service: Service):
     if service.email_branding is None:
         if service.default_branding_is_french is True:
             return {
@@ -727,18 +757,22 @@ def get_html_email_options(service: Service):
                 "alt_text_fr": None,
             }
 
-    logo_url = get_logo_url(service.email_branding.logo) if service.email_branding.logo else None
+    return _get_branding_html_email_options(service.email_branding)
+
+
+def _get_branding_html_email_options(branding):
+    logo_url = get_logo_url(branding.logo) if branding.logo else None
 
     return {
-        "fip_banner_english": service.email_branding.brand_type == BRANDING_BOTH_EN,
-        "fip_banner_french": service.email_branding.brand_type == BRANDING_BOTH_FR,
-        "logo_with_background_colour": service.email_branding.brand_type == BRANDING_ORG_BANNER_NEW,
-        "brand_colour": service.email_branding.colour,
+        "fip_banner_english": branding.brand_type == BRANDING_BOTH_EN,
+        "fip_banner_french": branding.brand_type == BRANDING_BOTH_FR,
+        "logo_with_background_colour": branding.brand_type == BRANDING_ORG_BANNER_NEW,
+        "brand_colour": branding.colour,
         "brand_logo": logo_url,
-        "brand_text": service.email_branding.text,
-        "brand_name": service.email_branding.name,
-        "alt_text_en": service.email_branding.alt_text_en,
-        "alt_text_fr": service.email_branding.alt_text_fr,
+        "brand_text": branding.text,
+        "brand_name": branding.name,
+        "alt_text_en": branding.alt_text_en,
+        "alt_text_fr": branding.alt_text_fr,
     }
 
 
