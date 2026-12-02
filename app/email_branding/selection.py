@@ -10,7 +10,7 @@ from uuid import UUID
 from sqlalchemy.orm.exc import NoResultFound
 
 from app.dao.email_branding_dao import dao_get_email_branding_by_id
-from app.errors import InvalidRequest
+from app.exceptions import InvalidRequest
 from app.models import EMAIL_FOOTER_TYPES, EMAIL_TYPE, SERVICE_HEADER_TYPES, TEMPLATE_HEADER_TYPES, Service
 
 TEMPLATE_BRANDING_FIELDS = ("header_type", "header_email_branding_id", "footer_type")
@@ -111,6 +111,8 @@ def prepare_service_branding(data, service):
     ``default_header_type`` and ``default_header_email_branding_id``. Accept either
     shape; when the new shape is submitted, also populate the old fields so the
     currently deployed Admin and legacy delivery path continue to see the same default.
+    Legacy branding IDs must exist, but retain the Admin's unrestricted assignment
+    behaviour rather than applying the new organisation-pool restriction.
 
     The dual-write and legacy-payload branch are temporary: remove them after Admin
     uses only the new fields and the old service columns are retired. The selection
@@ -133,5 +135,12 @@ def prepare_service_branding(data, service):
         # Convert a request from an older Admin version into the new persisted fields.
         branding_id = data.get("email_branding", service.email_branding.id if service.email_branding else None)
         french = data.get("default_branding_is_french", service.default_branding_is_french)
+        if branding_id:
+            try:
+                dao_get_email_branding_by_id(UUID(str(branding_id)))
+            except (ValueError, TypeError, AttributeError):
+                _invalid("email_branding", "Invalid branding ID")
+            except NoResultFound:
+                _invalid("email_branding", "Branding not found")
         data["default_header_type"] = "custom" if branding_id else ("gc_fr" if french else "gc_en")
         data["default_header_email_branding_id"] = branding_id or None

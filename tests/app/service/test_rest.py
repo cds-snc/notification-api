@@ -754,6 +754,39 @@ def test_update_service_legacy_payload_updates_default_header(admin_request, sam
     assert resp["data"]["default_header_type"] == "gc_fr"
 
 
+@pytest.mark.parametrize(
+    "branding_id, message",
+    [
+        ("not-a-uuid", "Invalid branding ID"),
+        ("11111111-1111-1111-1111-111111111111", "Branding not found"),
+    ],
+)
+def test_update_service_legacy_payload_rejects_invalid_branding(admin_request, sample_service, branding_id, message):
+    resp = admin_request.post(
+        "service.update_service",
+        service_id=sample_service.id,
+        _data={"email_branding": branding_id},
+        _expected_status=400,
+    )
+
+    assert resp["message"] == {"email_branding": [message]}
+
+
+def test_update_service_legacy_payload_accepts_branding_outside_organisation(admin_request, sample_service):
+    other_org = create_organisation(name="other org")
+    brand = create_email_branding(name="other brand", organisation_id=other_org.id)
+
+    resp = admin_request.post(
+        "service.update_service",
+        service_id=sample_service.id,
+        _data={"email_branding": str(brand.id)},
+    )
+
+    assert resp["data"]["email_branding"] == str(brand.id)
+    assert resp["data"]["default_header_type"] == "custom"
+    assert resp["data"]["default_header_email_branding_id"] == str(brand.id)
+
+
 def test_update_service_rejects_unavailable_custom_default_header(admin_request, sample_service):
     other_org = create_organisation(name="other org")
     brand = create_email_branding(name="other brand", organisation_id=other_org.id)
