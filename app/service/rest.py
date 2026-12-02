@@ -86,6 +86,7 @@ from app.dao.services_dao import (
 )
 from app.dao.templates_dao import dao_get_template_by_id
 from app.dao.users_dao import get_user_by_id
+from app.email_branding.selection import SERVICE_BRANDING_FIELDS, prepare_service_branding
 from app.errors import CannotRemoveUserError, InvalidRequest, UserAlreadyInServiceError, register_errors
 from app.models import (
     DEFAULT_SMS_DAILY_LIMIT,
@@ -249,6 +250,8 @@ def create_service():
         errors = {"user_id": ["Missing data for required field."]}
         raise InvalidRequest(errors, status_code=400)
     data.pop("service_domain", None)
+    if any(key in data for key in SERVICE_BRANDING_FIELDS):
+        prepare_service_branding(data, Service())
 
     # validate json with marshmallow
     service_schema.load(data)
@@ -274,6 +277,7 @@ def create_service():
 def update_service(service_id):
     req_json = request.get_json()
     fetched_service = dao_fetch_service_by_id(service_id)
+    prepare_service_branding(req_json, fetched_service)
     # Capture the status change here as Marshmallow changes this later
     service_going_live = fetched_service.restricted and not req_json.get("restricted", True)
     message_limit_changed = fetched_service.message_limit != req_json.get("message_limit", fetched_service.message_limit)
@@ -286,7 +290,7 @@ def update_service(service_id):
     )
     current_data = dict(service_schema.dump(fetched_service).items())
 
-    current_data.update(request.get_json())
+    current_data.update(req_json)
 
     service = service_schema.load(current_data)
 

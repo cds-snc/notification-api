@@ -392,6 +392,11 @@ def dao_create_service(
         service.crown = False
     service.count_as_live = not user.platform_admin
 
+    if service.default_header_type is None:
+        from app.email_branding.selection import get_legacy_service_header  # avoids a circular import
+
+        service.default_header_type, service.default_header_email_branding_id = get_legacy_service_header(service)
+
     db.session.add(service)
 
 

@@ -411,6 +411,49 @@ def test_create_service(admin_request, sample_user, platform_admin, expected_cou
     assert service_sms_senders[0].sms_sender == current_app.config["FROM_NUMBER"]
 
 
+def _create_service_payload(user, **extra):
+    return {
+        "name": "branded service",
+        "user_id": str(user.id),
+        "message_limit": 1000,
+        "sms_daily_limit": 1000,
+        "restricted": False,
+        "active": False,
+        "email_from": "branded.service",
+        "created_by": str(user.id),
+        **extra,
+    }
+
+
+def test_create_service_derives_default_header_when_not_supplied(admin_request, sample_user):
+    json_resp = admin_request.post("service.create_service", _data=_create_service_payload(sample_user), _expected_status=201)
+
+    assert json_resp["data"]["default_header_type"] == "gc_en"
+    assert json_resp["data"]["default_header_email_branding_id"] is None
+
+
+def test_create_service_accepts_gc_default_header_and_dual_writes(admin_request, sample_user):
+    json_resp = admin_request.post(
+        "service.create_service",
+        _data=_create_service_payload(sample_user, default_header_type="gc_fr"),
+        _expected_status=201,
+    )
+
+    assert json_resp["data"]["default_header_type"] == "gc_fr"
+    assert json_resp["data"]["default_branding_is_french"] is True
+
+
+def test_create_service_rejects_custom_default_header_without_organisation(admin_request, sample_user):
+    # The organisation is only resolved while the service is created, so no pool exists to validate against.
+    brand = create_email_branding(name="orphan brand")
+
+    admin_request.post(
+        "service.create_service",
+        _data=_create_service_payload(sample_user, default_header_type="custom", default_header_email_branding_id=str(brand.id)),
+        _expected_status=400,
+    )
+
+
 @pytest.mark.parametrize(
     "domain, expected_org",
     (
@@ -686,6 +729,45 @@ def test_update_service_change_default_branding_language(admin_request, notify_d
     )
 
     assert resp["data"]["default_branding_is_french"] is True
+
+
+def test_update_service_default_header_dual_writes_legacy_fields(admin_request, sample_service):
+    resp = admin_request.post(
+        "service.update_service",
+        service_id=sample_service.id,
+        _data={"default_header_type": "gc_fr", "updated_by_id": str(sample_service.created_by.id)},
+    )
+
+    assert resp["data"]["default_header_type"] == "gc_fr"
+    assert resp["data"]["default_header_email_branding_id"] is None
+    assert resp["data"]["default_branding_is_french"] is True
+    assert resp["data"]["email_branding"] is None
+
+
+def test_update_service_legacy_payload_updates_default_header(admin_request, sample_service):
+    resp = admin_request.post(
+        "service.update_service",
+        service_id=sample_service.id,
+        _data={"default_branding_is_french": True, "updated_by_id": str(sample_service.created_by.id)},
+    )
+
+    assert resp["data"]["default_header_type"] == "gc_fr"
+
+
+def test_update_service_rejects_unavailable_custom_default_header(admin_request, sample_service):
+    other_org = create_organisation(name="other org")
+    brand = create_email_branding(name="other brand", organisation_id=other_org.id)
+
+    admin_request.post(
+        "service.update_service",
+        service_id=sample_service.id,
+        _data={
+            "default_header_type": "custom",
+            "default_header_email_branding_id": str(brand.id),
+            "updated_by_id": str(sample_service.created_by.id),
+        },
+        _expected_status=400,
+    )
 
 
 def test_update_service_change_email_branding(admin_request, notify_db, sample_service):
