@@ -582,7 +582,7 @@ def test_check_precompiled_letter_state(mocker, sample_letter_template):
 
     check_precompiled_letter_state()
 
-    message = "2 precompiled letters have been pending-virus-check for over 90 minutes. Notifications: ['{}', '{}']".format(
+    message = "2 precompiled letters have been pending-virus-check for over 90 minutes. " "Notifications: ['{}', '{}']".format(
         noti_2.id, noti_1.id
     )
 
@@ -615,8 +615,10 @@ def test_check_templated_letter_state_during_bst(mocker, sample_letter_template)
 
     check_templated_letter_state()
 
-    message = "2 letters were created before 17.30 yesterday and still have 'created' status. Notifications: ['{}', '{}']".format(
-        noti_1.id, noti_2.id
+    message = (
+        "2 letters were created before 17.30 yesterday and still have 'created' status. " "Notifications: ['{}', '{}']".format(
+            noti_1.id, noti_2.id
+        )
     )
 
     mock_logger.assert_called_once_with(message)
@@ -648,8 +650,10 @@ def test_check_templated_letter_state_during_utc(mocker, sample_letter_template)
 
     check_templated_letter_state()
 
-    message = "2 letters were created before 17.30 yesterday and still have 'created' status. Notifications: ['{}', '{}']".format(
-        noti_1.id, noti_2.id
+    message = (
+        "2 letters were created before 17.30 yesterday and still have 'created' status. " "Notifications: ['{}', '{}']".format(
+            noti_1.id, noti_2.id
+        )
     )
 
     mock_logger.assert_called_once_with(message)

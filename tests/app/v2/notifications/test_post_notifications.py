@@ -725,7 +725,7 @@ class TestPostNotificationsErrors:
             {
                 "error": "BadRequestError",
                 "message": f"Can’t send to this recipient using a team-only API key (service {service.id}) "
-                f"- see {get_document_url('en', 'keys.html#team-and-safelist')}",
+                f'- see {get_document_url("en", "keys.html#team-and-safelist")}',
             }
         ]
 
@@ -1460,7 +1460,8 @@ class TestSendingDocuments:
         )
         assert (
             call(
-                "File upload accepted: service_id=%s template_id=%s filename=%s file_extension=%s mime_type=%s sending_method=%s",
+                "File upload accepted: service_id=%s template_id=%s filename=%s file_extension=%s "
+                "mime_type=%s sending_method=%s",
                 service.id,
                 template.id,
                 filename,

@@ -752,7 +752,7 @@ def dao_get_notifications_by_references(references):
     results = Notification.query.filter(Notification.reference.in_(references)).all()
 
     if not results:
-        raise NoResultFound(f"No notifications found for reference_ids {', '.join(references)}")
+        raise NoResultFound(f"No notifications found for reference_ids {", ".join(references)}")
     return results
 
 

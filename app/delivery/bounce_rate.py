@@ -56,7 +56,7 @@ def check_service_over_bounce_rate(service_id: str):
         cache_key = bounce_rate_warning_email_key(service_id)
         if bounce_rate_client.set_warning_email_key(service_id):
             current_app.logger.warning(
-                f"Service: {service_id} has a warning bounce rate of {bounce_rate} with {total_notifications} emails sent."
+                f"Service: {service_id} has a warning bounce rate of {bounce_rate} " f"with {total_notifications} emails sent."
             )
             if current_app.config["NOTIFY_ENVIRONMENT"] != "production":
                 try:

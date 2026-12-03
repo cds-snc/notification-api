@@ -538,11 +538,11 @@ def service_can_send_to_recipient(send_to, key_type: ApiKeyType, service: Servic
         if key_type == KEY_TYPE_TEAM:
             message = (
                 f"Can’t send to this recipient using a team-only API key (service {service.id}) "
-                f"- see {get_document_url('en', 'keys.html#team-and-safelist')}"
+                f'- see {get_document_url("en", "keys.html#team-and-safelist")}'
             )
         else:
             message = (
-                f"Can’t send to this recipient when service is in trial mode – see {get_document_url('en', 'keys.html#live')}"
+                "Can’t send to this recipient when service is in trial mode " f'– see {get_document_url("en", "keys.html#live")}'
             )
         raise BadRequestError(message=message, status_code=400)
 

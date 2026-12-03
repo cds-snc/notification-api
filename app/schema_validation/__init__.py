@@ -58,7 +58,8 @@ def validate_schema_date_for_job(instance):
                 raise ValidationError(f"datetime can only be up to {max_hours} hours in the future")
         except ParseError:
             raise ValidationError(
-                "datetime format is invalid. It must be a valid ISO8601 date time format, https://en.wikipedia.org/wiki/ISO_8601"
+                "datetime format is invalid. It must be a valid ISO8601 date time format, "
+                "https://en.wikipedia.org/wiki/ISO_8601"
             )
     return True
 

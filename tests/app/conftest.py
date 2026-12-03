@@ -1285,7 +1285,7 @@ def email_2fa_code_template(notify_db, notify_db_session):
         service=service,
         user=user,
         template_config_name="EMAIL_2FA_TEMPLATE_ID",
-        content=("Hi ((name)),((verify_code)) is your security code to log in to Notify."),
+        content=("Hi ((name))," "" "((verify_code)) is your security code to log in to Notify."),
         subject="Sign in to Notify",
         template_type="email",
     )

@@ -109,7 +109,9 @@ class RateLimiter(ABC):
             TypeError: If called on an already-buffered or scoped instance.
         """
         if isinstance(self, BufferedRateLimiter):
-            raise TypeError(f"Rate limiter [{self.namespace}] is already a BufferedRateLimiter. Double-wrapping is not allowed.")
+            raise TypeError(
+                f"Rate limiter [{self.namespace}] is already a BufferedRateLimiter. " "Double-wrapping is not allowed."
+            )
         if isinstance(self, ScopedRateLimiter):
             raise TypeError(
                 f"Rate limiter [{self.namespace}] is a ScopedRateLimiter; buffered() is not supported on scoped views."
@@ -135,9 +137,11 @@ class RateLimiter(ABC):
                 :class:`ScopedRateLimiter`.
         """
         if isinstance(self, BufferedRateLimiter):
-            raise TypeError(f"Rate limiter [{self.namespace}] is a BufferedRateLimiter; scope the underlying limiter instead.")
+            raise TypeError(f"Rate limiter [{self.namespace}] is a BufferedRateLimiter; " "scope the underlying limiter instead.")
         if isinstance(self, ScopedRateLimiter):
-            raise TypeError(f"Rate limiter [{self.namespace}] is already a ScopedRateLimiter; nested scoping is not supported.")
+            raise TypeError(
+                f"Rate limiter [{self.namespace}] is already a ScopedRateLimiter; " "nested scoping is not supported."
+            )
         return ScopedRateLimiter(self, scope=scope, cap_override=cap)
 
 
@@ -232,7 +236,7 @@ class InMemoryRateLimiter(RateLimiter):
                 usage += units
                 self._usage[scope] = usage
                 current_app.logger.info(
-                    f"Rate limiter [{self.namespace}:{scope}]: acquired {units} units. Window usage: {usage}/{effective_cap}"
+                    f"Rate limiter [{self.namespace}:{scope}]: acquired {units} units. " f"Window usage: {usage}/{effective_cap}"
                 )
                 return True, 0
 
@@ -380,7 +384,7 @@ def initialize_rate_limiter(
 
         if class_name not in registry:
             logger.warning(
-                "Rate limiter: unknown class name %r in SMS_RATE_LIMITER_BACKEND; falling back to InMemoryRateLimiter.",
+                "Rate limiter: unknown class name %r in SMS_RATE_LIMITER_BACKEND; " "falling back to InMemoryRateLimiter.",
                 class_name,
             )
             resolved_class = InMemoryRateLimiter
@@ -413,7 +417,8 @@ def get_rate_limiter(namespace: str) -> RateLimiter:
     instance = _rate_limiter_instances.get(namespace)
     if instance is None:
         raise RuntimeError(
-            f"Rate limiter [{namespace!r}] not initialized. Call initialize_rate_limiter() during app startup (app/__init__.py)."
+            f"Rate limiter [{namespace!r}] not initialized. "
+            "Call initialize_rate_limiter() during app startup (app/__init__.py)."
         )
     return instance
 
@@ -916,7 +921,9 @@ class BufferedRateLimiter(RateLimiter):
         # Fast path: if the local buffer has enough tokens, spend them without hitting the backend.
         if self._local_tokens >= units:
             self._local_tokens -= units
-            _logger.debug(f"BufferedRateLimiter [{self.namespace}]: spent {units} local tokens (remaining: {self._local_tokens})")
+            _logger.debug(
+                f"BufferedRateLimiter [{self.namespace}]: spent {units} local tokens " f"(remaining: {self._local_tokens})"
+            )
             return True, 0
 
         # Top-up: fetch enough to cover the deficit, at least _size tokens.

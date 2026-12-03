@@ -324,7 +324,7 @@ def test_service_can_send_to_recipient_fails_when_ignoring_safelist(
     assert exec_info.value.status_code == 400
     assert (
         exec_info.value.message == f"Can’t send to this recipient using a team-only API key (service {sample_service.id}) "
-        f"- see {get_document_url('en', 'keys.html#team-and-safelist')}"
+        f'- see {get_document_url("en", "keys.html#team-and-safelist")}'
     )
     assert exec_info.value.fields == []
 
@@ -359,7 +359,7 @@ def test_service_can_send_to_recipient_fails_when_mobile_number_is_not_on_team(n
     assert e.value.status_code == 400
     assert (
         e.value.message == f"Can’t send to this recipient using a team-only API key (service {live_service.id}) "
-        f"- see {get_document_url('en', 'keys.html#team-and-safelist')}"
+        f'- see {get_document_url("en", "keys.html#team-and-safelist")}'
     )
     assert e.value.fields == []
 

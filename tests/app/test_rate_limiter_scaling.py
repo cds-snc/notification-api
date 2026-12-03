@@ -91,7 +91,8 @@ def test_scaling_comparison(client):
 
     # Print table
     header = (
-        f"\n{'N entries':>10}  {'SlidingLog (us)':>16}  {'TokenBucket (us)':>16}  {'InMemory (us)':>14}  {'ratio (Log/TB)':>14}"
+        f"\n{'N entries':>10}  {'SlidingLog (us)':>16}  "
+        f"{'TokenBucket (us)':>16}  {'InMemory (us)':>14}  {'ratio (Log/TB)':>14}"
     )
     separator = "-" * len(header)
     print(header)

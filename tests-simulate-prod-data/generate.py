@@ -538,7 +538,7 @@ def create_templates(session, service_id, creator_id, folder_ids):
         """),
             {
                 "id": str(tid),
-                "name": f"{PREFIX}-template-{i + 1}",
+                "name": f"{PREFIX}-template-{i+1}",
                 "ttype": ttype,
                 "now": datetime.now(timezone.utc),
                 "content": content,
@@ -558,7 +558,7 @@ def create_templates(session, service_id, creator_id, folder_ids):
         """),
             {
                 "id": str(tid),
-                "name": f"{PREFIX}-template-{i + 1}",
+                "name": f"{PREFIX}-template-{i+1}",
                 "ttype": ttype,
                 "now": datetime.now(timezone.utc),
                 "content": content,
@@ -584,7 +584,7 @@ def create_templates(session, service_id, creator_id, folder_ids):
             sms_template_ids.append(tid)
 
         if (i + 1) % 500 == 0:
-            print(f"    ... {i + 1}/{hv_count} templates created")
+            print(f"    ... {i+1}/{hv_count} templates created")
             session.flush()
 
     # Other folder-sized template chunks
@@ -609,7 +609,7 @@ def create_templates(session, service_id, creator_id, folder_ids):
                 """),
                     {
                         "id": str(tid),
-                        "name": f"{PREFIX}-folder{fi}-template-{j + 1}",
+                        "name": f"{PREFIX}-folder{fi}-template-{j+1}",
                         "ttype": ttype,
                         "now": datetime.now(timezone.utc),
                         "content": content,
@@ -628,7 +628,7 @@ def create_templates(session, service_id, creator_id, folder_ids):
                 """),
                     {
                         "id": str(tid),
-                        "name": f"{PREFIX}-folder{fi}-template-{j + 1}",
+                        "name": f"{PREFIX}-folder{fi}-template-{j+1}",
                         "ttype": ttype,
                         "now": datetime.now(timezone.utc),
                         "content": content,
@@ -672,7 +672,7 @@ def create_templates(session, service_id, creator_id, folder_ids):
             """),
                 {
                     "id": str(tid),
-                    "name": f"{PREFIX}-unfoldered-template-{j + 1}",
+                    "name": f"{PREFIX}-unfoldered-template-{j+1}",
                     "ttype": ttype,
                     "now": datetime.now(timezone.utc),
                     "content": content,
@@ -691,7 +691,7 @@ def create_templates(session, service_id, creator_id, folder_ids):
             """),
                 {
                     "id": str(tid),
-                    "name": f"{PREFIX}-unfoldered-template-{j + 1}",
+                    "name": f"{PREFIX}-unfoldered-template-{j+1}",
                     "ttype": ttype,
                     "now": datetime.now(timezone.utc),
                     "content": content,
@@ -740,7 +740,7 @@ def create_jobs(session, service_id, email_template_ids, sms_template_ids, creat
         """),
             {
                 "id": str(jid),
-                "fname": f"{PREFIX}-job-{i + 1}.csv",
+                "fname": f"{PREFIX}-job-{i+1}.csv",
                 "sid": str(service_id),
                 "tid": str(tmpl_id),
                 "count": Config.JOB_NOTIFICATION_COUNT,
@@ -756,7 +756,7 @@ def create_jobs(session, service_id, email_template_ids, sms_template_ids, creat
         job_ids.append({"id": jid, "template_id": tmpl_id, "type": ntype, "created_at": created})
 
         if (i + 1) % 50 == 0:
-            print(f"    ... {i + 1}/{Config.NUM_JOBS} jobs created")
+            print(f"    ... {i+1}/{Config.NUM_JOBS} jobs created")
 
     return job_ids
 
@@ -888,7 +888,7 @@ def insert_notification_history(session, service_id, email_template_ids, sms_tem
 
             session.commit()
             pct = ((batch_idx + 1) / num_batches) * 100
-            print(f"    ... batch {batch_idx + 1}/{num_batches} ({pct:.1f}%) [{_timestamp()}]")
+            print(f"    ... batch {batch_idx+1}/{num_batches} ({pct:.1f}%) [{_timestamp()}]")
 
 
 def insert_live_notifications(session, service_id, email_template_ids, sms_template_ids, job_ids, api_key_id, total_count):
@@ -905,7 +905,7 @@ def insert_live_notifications(session, service_id, email_template_ids, sms_templ
 
     print(f"\n  Inserting {total_count:,} live notifications into 'notifications' table (last 7 days)...")
     print(
-        f"    Split: {total_emails:,} email ({total_emails / total_count * 100:.0f}%) + {total_sms:,} SMS ({total_sms / total_count * 100:.0f}%)"
+        f"    Split: {total_emails:,} email ({total_emails/total_count*100:.0f}%) + {total_sms:,} SMS ({total_sms/total_count*100:.0f}%)"
     )
     print("    Status distribution: ~95% delivered, ~5% permanent-failure (terminal statuses only)")
 
@@ -984,7 +984,7 @@ def insert_live_notifications(session, service_id, email_template_ids, sms_templ
                 _copy_rows(session, "notifications", notif_columns, rows)
                 session.commit()
                 pct = ((i + 1) / total) * 100
-                print(f"      ... {i + 1:,}/{total:,} ({pct:.1f}%) [{_timestamp()}]")
+                print(f"      ... {i+1:,}/{total:,} ({pct:.1f}%) [{_timestamp()}]")
                 rows = []
 
         if rows:
@@ -1125,7 +1125,7 @@ def insert_live_notifications_for_day(
                 _copy_rows(session, "notifications", notif_columns, rows)
                 session.commit()
                 pct = ((i + 1) / total) * 100
-                print(f"      ... {i + 1:,}/{total:,} ({pct:.1f}%) [{_timestamp()}]")
+                print(f"      ... {i+1:,}/{total:,} ({pct:.1f}%) [{_timestamp()}]")
                 rows = []
 
         if rows:
@@ -1309,9 +1309,9 @@ def populate_ft_billing(session, service_id, email_template_ids, sms_template_id
 
 def cleanup(session):
     """Remove all test-simulate-prod-data entities."""
-    print(f"\n{'=' * 60}")
+    print(f"\n{'='*60}")
     print(f"CLEANUP: Removing all '{PREFIX}' data... [{_timestamp()}]")
-    print(f"{'=' * 60}\n")
+    print(f"{'='*60}\n")
 
     # Build name patterns for services and orgs. Cleanup is limited to
     # namespaced test data — configured names must start with the test prefix.
@@ -1529,9 +1529,9 @@ def main(
             cleanup(session)
             return
 
-        print(f"\n{'=' * 60}")
+        print(f"\n{'='*60}")
         print(f"GENERATE: Production-like data simulation [{_timestamp()}]")
-        print(f"{'=' * 60}")
+        print(f"{'='*60}")
         print(f"  Prefix:       {PREFIX}")
         print(f"  Date range:   {Config.DATE_START} to {Config.DATE_END}")
         print(f"  Emails:       {Config.NUM_EMAILS_TOTAL:,} ({Config.NUM_EMAILS_FAILED:,} failed)")
@@ -1541,7 +1541,7 @@ def main(
         )
         print(f"  Users:        {Config.NUM_USERS}")
         print(f"  Jobs:         {Config.NUM_JOBS}")
-        print(f"{'=' * 60}\n")
+        print(f"{'='*60}\n")
 
         try:
             if live_only_service_id:
