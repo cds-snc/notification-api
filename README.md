@@ -65,26 +65,22 @@ sending method is needed. A failed scan or download prevents image delivery;
 pending scans use the existing retry flow. Normal attachments can coexist with
 inline images. Some email clients may still show embedded images as attachments.
 
-This local proof of concept uses a `notification-utils` wheel backported onto
-53.3.0, retaining Flask 2 compatibility. The API dependency points to the generated
-wheel in `local_dependencies/` (gitignored); Docker copies it before installing
-dependencies. Nothing needs to be pushed to GitHub. From the API repository,
-rebuild it after changing the local renderer:
+This proof of concept pins `notifications-utils` to commit
+`692fb8919101aeca65642362626b11412deb801f` from its
+`feat/inline-email-images-53.3` branch, which includes the inline-image renderer.
+Local development, CI, and Docker builds install the same renderer; no local
+wheel is required. From the API repository:
 
 ```sh
-(cd ../notification-utils && poetry build --format wheel)
-mkdir -p local_dependencies
-cp ../notification-utils/dist/notifications_utils-53.3.0+inline.3-py3-none-any.whl local_dependencies/
-poetry lock --no-update
 poetry install
-docker build -f ci/Dockerfile -t notification-api:inline-images-local .
+docker build -f ci/Dockerfile -t notification-api:inline-images .
 ```
 
-Bump the local renderer version and update the wheel path before rebuilding
-changed source, then re-lock so its recorded hash matches. Deploy the same
-image to the API and email workers, and set `FF_ENABLE_INLINE_IMAGES=true` in
-both, and configure `INLINE_IMAGE_SERVICE_IDS` in both environments. This local wheel must be replaced with a released dependency before merging
-or using the normal CI build, since it is not committed.
+Replace the commit pin with a tagged release containing inline-image support
+when available. After updating the dependency, run `poetry lock --no-update`.
+Deploy the same image to the API and email workers, and set
+`FF_ENABLE_INLINE_IMAGES=true` and configure `INLINE_IMAGE_SERVICE_IDS` in both
+environments.
 
 Disabling the flag also blocks queued inline-image sends
 (they follow the normal delivery retry/failure flow). Admin image editing and
