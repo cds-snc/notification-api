@@ -1,4 +1,5 @@
 import base64
+import os
 import subprocess
 import sys
 from copy import deepcopy
@@ -56,12 +57,12 @@ def test_flag_defaults_to_disabled():
 
 
 @pytest.mark.parametrize("csv_value,expected", [("", []), (" , first-id,  second-id , , ", ["first-id", "second-id"])])
-def test_inline_service_ids_parse_csv(monkeypatch, csv_value, expected):
+def test_inline_service_ids_parse_csv(csv_value, expected):
     import json
 
-    monkeypatch.setenv("INLINE_IMAGE_SERVICE_IDS", csv_value)
     output = subprocess.check_output(
         [sys.executable, "-c", "import json; from app.config import Config; print(json.dumps(Config.INLINE_IMAGE_SERVICE_IDS))"],
+        env={**os.environ, "INLINE_IMAGE_SERVICE_IDS": csv_value},
         text=True,
     )
     assert json.loads(output) == expected
