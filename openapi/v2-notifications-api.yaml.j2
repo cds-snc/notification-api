@@ -360,6 +360,7 @@ paths:
                       file: "file as base64 encoded string"
                       filename: "your_custom_filename.pdf"
                       sending_method: "link"
+{% if enable_inline_images %}
               with_inline_image:
                 summary: {{ t("Email with an inline image (feature flag required)") }}
                 value:
@@ -371,6 +372,7 @@ paths:
                       filename: "chart.png"
                       sending_method: "inline"
                       alt_text: {{ t("Your usage chart") }}
+{% endif %}
               scheduled_email:
                 summary: {{ t("Scheduled email notification") }}
                 value:
@@ -439,7 +441,7 @@ paths:
                     status_code: 400
                     errors:
                       - error: "ValidationError"
-                        message: "personalisation application_file sending_method is not one of [attach, link, inline]"
+                        message: "personalisation application_file sending_method is not one of [attach, link{% if enable_inline_images %}, inline{% endif %}]"
                 base64_decode_error:
                   summary: Base64 decoding error
                   value:
@@ -2536,7 +2538,9 @@ components:
               - type: string
                 description: {{ t("Template variable value") }}
               - $ref: '#/components/schemas/FileAttachment'
+{% if enable_inline_images %}
               - $ref: '#/components/schemas/InlineImage'
+{% endif %}
         scheduled_for:
           type: string
           format: date-time
@@ -2665,6 +2669,7 @@ components:
         filename: "document.pdf"
         sending_method: "attach"
 
+{% if enable_inline_images %}
     InlineImage:
       type: object
       description: >-
@@ -2704,6 +2709,7 @@ components:
 
       not:
         required: [display_size, max_width]
+{% endif %}
 
     Template:
       type: object

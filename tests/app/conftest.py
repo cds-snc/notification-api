@@ -1,3 +1,4 @@
+import base64
 import json
 import random
 import string
@@ -1739,6 +1740,11 @@ def app_bounce_rate_client(mocker):
 
 def datetime_in_past(days=0, seconds=0):
     return datetime.now(tz=pytz.utc) - timedelta(days=days, seconds=seconds)
+
+
+@pytest.fixture
+def inline_image_data():
+    return base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9ZkAAAAASUVORK5CYII=")
 
 
 def document_download_response(override={}):

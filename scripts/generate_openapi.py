@@ -12,6 +12,9 @@ Usage:
     python scripts/generate_openapi.py fr        # generates FR only
     python scripts/generate_openapi.py en fr     # explicit list of languages
 
+Inline-image documentation is excluded unless FF_ENABLE_INLINE_IMAGES is enabled
+in the generation environment.
+
 Adding a new language:
     1. Create openapi/translations/<lang>.csv with columns: english,french
     2. Run:  python scripts/generate_openapi.py <lang>
@@ -22,6 +25,7 @@ import sys
 from pathlib import Path
 
 import jinja2
+from environs import Env
 
 OPENAPI_DIR = Path(__file__).parent.parent / "openapi"
 TEMPLATE_FILE = OPENAPI_DIR / "v2-notifications-api.yaml.j2"
@@ -51,6 +55,7 @@ def render(lang: str) -> str:
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(str(OPENAPI_DIR)),
         keep_trailing_newline=True,
+        trim_blocks=True,
         autoescape=jinja2.select_autoescape(
             enabled_extensions=("html", "xml"),
             default=False,
@@ -69,7 +74,7 @@ def render(lang: str) -> str:
     env.globals["t"] = lambda key: table.get(key, key)
 
     template = env.get_template(TEMPLATE_FILE.name)
-    return template.render()
+    return template.render(enable_inline_images=Env().bool("FF_ENABLE_INLINE_IMAGES", False))
 
 
 def generate(lang: str) -> None:
