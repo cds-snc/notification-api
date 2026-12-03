@@ -2819,13 +2819,8 @@ werkzeug = "3.1.6"
 [package.source]
 type = "git"
 url = "https://github.com/cds-snc/notifier-utils.git"
-<<<<<<< HEAD
 reference = "692fb8919101aeca65642362626b11412deb801f"
 resolved_reference = "692fb8919101aeca65642362626b11412deb801f"
-=======
-reference = "54.2.1"
-resolved_reference = "8db1d851a9b96b86f071f9660dccc0079e620bb7"
->>>>>>> 6511377309553eae1792bb13d4928eafe6b4482a
 
 [[package]]
 name = "opentelemetry-api"
