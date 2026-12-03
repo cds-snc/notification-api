@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+import yaml  # type: ignore
 from environs import EnvValidationError
 
 ROOT = Path(__file__).resolve().parents[4]
