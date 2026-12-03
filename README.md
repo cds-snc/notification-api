@@ -11,7 +11,6 @@ Contains:
 - We currently do not support sending of letters
 - We currently do not receive a response if text messages were delivered or not
 
-
 ## Setting Up
 
 For any issues during the following instructions, make sure to review the
