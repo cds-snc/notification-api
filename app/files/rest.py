@@ -234,7 +234,7 @@ def _parse_scan_verdict_payload(event):
     bucket_name = event.get("bucket_name")
 
     current_app.logger.info(
-        f"Received Scan result: bucket={bucket_name} key={object_key}" f" scanStatus={scan_status} scanResult={scan_result}"
+        f"Received Scan result: bucket={bucket_name} key={object_key} scanStatus={scan_status} scanResult={scan_result}"
     )
     normalized_key = object_key.lstrip("/")
     _, service_id, document_id = normalized_key.split("/", 2)

@@ -93,6 +93,6 @@ def test_each_thread_gets_an_isolated_markdown_instance(name):
     assert instance_2 is not None, f"Thread 2 did not create a {name} instance"
     assert isinstance(instance_1, mistune.Markdown)
     assert isinstance(instance_2, mistune.Markdown)
-    assert instance_1 is not instance_2, (
-        f"Both threads share the same mistune.Markdown instance for {name}. " "The thread-safety fix is not in place."
-    )
+    assert (
+        instance_1 is not instance_2
+    ), f"Both threads share the same mistune.Markdown instance for {name}. The thread-safety fix is not in place."

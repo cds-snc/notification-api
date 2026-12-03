@@ -91,9 +91,7 @@ def get_annual_limit_notifications_v2(service_id: UUID) -> dict:
         else:
             data = seed_data_in_redis(service_id)
             current_app.logger.info(
-                f"Service {service_id} missing seed data. "
-                f"Original Data in redis: {annual_data}. "
-                f"New Data in redis: {data}."
+                f"Service {service_id} missing seed data. Original Data in redis: {annual_data}. New Data in redis: {data}."
             )
             return data
 

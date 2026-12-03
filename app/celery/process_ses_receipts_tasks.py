@@ -233,7 +233,7 @@ def update_annual_limit_and_bounce_rate(
     current_app.logger.info(f"[alimit-debug] did_we_seed: {did_we_seed}, data: {_}")
 
     if not is_success:
-        current_app.logger.info(f"{log_prefix} Delivery failed with error: {aws_response_dict["message"]}")
+        current_app.logger.info(f"{log_prefix} Delivery failed with error: {aws_response_dict['message']}")
 
         if not did_we_seed:
             annual_limit_client.increment_email_failed(notification.service_id)
@@ -242,7 +242,7 @@ def update_annual_limit_and_bounce_rate(
             )
     else:
         current_app.logger.info(
-            f"{log_prefix} Delivery status: {new_status}" "SES callback return status of {} for notification: {}".format(
+            f"{log_prefix} Delivery status: {new_status}SES callback return status of {{}} for notification: {{}}".format(
                 new_status, notification.id
             )
         )
@@ -313,7 +313,7 @@ def process_ses_results(self, response: Dict[str, Any]) -> Optional[bool]:
         # For non-complaint receipts, retry if no notifications are in the DB yet
         if notifications is None and len(non_complaint_receipts) > 0:
             current_app.logger.info(
-                f"[batch-celery] - No notifications found in the DB for non-complaint reference ids: {", ".join(non_complaint_ref_ids)} Queuing {len(non_complaint_receipts)} receipts for retry"
+                f"[batch-celery] - No notifications found in the DB for non-complaint reference ids: {', '.join(non_complaint_ref_ids)} Queuing {len(non_complaint_receipts)} receipts for retry"
             )
             handle_retries(self, non_complaint_receipts)
             return None

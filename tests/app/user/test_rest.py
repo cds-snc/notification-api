@@ -558,7 +558,7 @@ def test_archive_user_when_user_cannot_be_archived(mocker, client, sample_user):
     )
     json_resp = json.loads(response.get_data(as_text=True))
 
-    msg = "User cannot be removed from service. " "Check that all services have another team member who can manage settings"
+    msg = "User cannot be removed from service. Check that all services have another team member who can manage settings"
 
     assert response.status_code == 400
     assert json_resp["message"] == msg

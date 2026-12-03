@@ -170,12 +170,12 @@ def test_send_notification_with_placeholders_replaced(notify_api, sample_email_t
     [
         (
             ["Jo", "John", "Josephine"],
-            ("Hello \n\n" "* Jo\n" "* John\n" "* Josephine\n" "This is an email from GOV.UK"),
+            ("Hello \n\n* Jo\n* John\n* Josephine\nThis is an email from GOV.UK"),
             "Jo, John and Josephine",
         ),
         (
             6,
-            ("Hello 6\n" "This is an email from GOV.UK"),
+            ("Hello 6\nThis is an email from GOV.UK"),
             "6",
         ),
         pytest.param(
@@ -279,10 +279,7 @@ def test_should_not_send_notification_if_restricted_and_not_a_service_user(
 
             assert response.status_code == 400
             assert [
-                (
-                    "Can’t send to this recipient when service is in trial mode "
-                    f'– see {get_document_url("en", "keys.html#live")}'
-                )
+                (f"Can’t send to this recipient when service is in trial mode – see {get_document_url('en', 'keys.html#live')}")
             ] == json_resp["message"]["to"]
 
 
@@ -738,7 +735,7 @@ def test_should_not_send_email_if_team_api_key_and_not_a_service_user(notify_api
         assert response.status_code == 400
         assert [
             f"Can’t send to this recipient using a team-only API key (service {sample_service.id}) "
-            f'- see {get_document_url("en", "keys.html#team-and-safelist")}'
+            f"- see {get_document_url('en', 'keys.html#team-and-safelist')}"
         ] == json_resp["message"]["to"]
 
 
@@ -773,7 +770,7 @@ def test_should_not_send_sms_if_team_api_key_and_not_a_service_user(notify_api, 
         assert response.status_code == 400
         assert [
             f"Can’t send to this recipient using a team-only API key (service {sample_service.id}) "
-            f'- see {get_document_url("en", "keys.html#team-and-safelist")}'
+            f"- see {get_document_url('en', 'keys.html#team-and-safelist')}"
         ] == json_resp["message"]["to"]
 
 
@@ -1126,11 +1123,11 @@ def test_should_not_send_notification_to_non_safelist_recipient_in_trial_mode(
     )
 
     expected_response_message = (
-        ("Can’t send to this recipient when service is in trial mode " f'– see {get_document_url("en", "keys.html#live")}')
+        (f"Can’t send to this recipient when service is in trial mode – see {get_document_url('en', 'keys.html#live')}")
         if key_type == KEY_TYPE_NORMAL
         else (
             f"Can’t send to this recipient using a team-only API key (service {service.id}) "
-            f'- see {get_document_url("en", "keys.html#team-and-safelist")}'
+            f"- see {get_document_url('en', 'keys.html#team-and-safelist')}"
         )
     )
 

@@ -475,5 +475,5 @@ def process_user_agent(user_agent_string):
         re.IGNORECASE,
     )
     if m:
-        return f'{m.group("name").lower()}.{m.group("version").replace(".", "-")}'
+        return f"{m.group('name').lower()}.{m.group('version').replace('.', '-')}"
     return "non-notify-user-agent"
