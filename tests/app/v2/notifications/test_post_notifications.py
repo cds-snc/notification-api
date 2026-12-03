@@ -1671,7 +1671,7 @@ class TestSendingDocuments:
 
         assert response.status_code == 400
         resp_json = json.loads(response.get_data(as_text=True))
-        assert f"personalisation {sending_method} is not one of [attach, link]" in resp_json["errors"][0]["message"]
+        assert f"personalisation {sending_method} is not one of [attach, link, inline]" in resp_json["errors"][0]["message"]
 
     @pytest.mark.parametrize(
         "file_data, expected_message",
