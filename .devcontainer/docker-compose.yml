@@ -20,7 +20,7 @@ services:
       - notify-network
 
   db:
-    image: postgres:16-bookworm@sha256:e8a07d2c7579b038938cdba6c539e580e5001caf9ea203d397b5cc83e76bd938
+    image: postgres:16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
     volumes:
       - ./initdb:/docker-entrypoint-initdb.d
     restart: always
