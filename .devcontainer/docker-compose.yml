@@ -11,6 +11,7 @@ services:
       REDIS_URL: redis://redis:6380
     volumes:
       - ..:/workspace:cached
+      - ../../notification-utils:/notification-utils:cached
     command: sleep infinity
     links:
       - db
