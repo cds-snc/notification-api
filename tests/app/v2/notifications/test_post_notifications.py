@@ -1261,6 +1261,145 @@ class TestSchedulingSends:
         assert mock_increment.called is expect_daily_count_incremented
 
 
+class TestSendingInlineImages:
+    @pytest.fixture
+    def inline_image_request(self, notify_api, notify_db_session, monkeypatch, inline_image_data):
+        service = create_service(service_permissions=[EMAIL_TYPE, UPLOAD_DOCUMENT])
+        template = create_template(service=service, template_type="email", content="Your chart:\n\n((chart))")
+        monkeypatch.setitem(notify_api.config, "FF_ENABLE_INLINE_IMAGES", True)
+        monkeypatch.setitem(notify_api.config, "INLINE_IMAGE_SERVICE_IDS", [str(service.id)])
+        data = {
+            "email_address": service.users[0].email_address,
+            "template_id": str(template.id),
+            "personalisation": {
+                "chart": {
+                    "file": base64.b64encode(inline_image_data).decode(),
+                    "filename": "chart.png",
+                    "sending_method": "inline",
+                    "alt_text": "Usage chart",
+                }
+            },
+        }
+        return service, data
+
+    @freeze_time("2026-12-03 12:00:00")
+    @pytest.mark.parametrize(
+        "delivery_mode,sizing",
+        [
+            ("immediate", {}),
+            ("immediate", {"display_size": "original"}),
+            ("immediate", {"max_width": 1200}),
+            ("scheduled", {}),
+            ("simulated", {}),
+        ],
+    )
+    def test_post_email_with_inline_image(
+        self, client, inline_image_request, inline_image_data, mocker, mock_annual_limits, delivery_mode, sizing
+    ):
+        service, data = inline_image_request
+        data["personalisation"]["chart"].update(sizing)
+        if delivery_mode == "scheduled":
+            data["scheduled_for"] = "2026-12-04T12:00:00Z"
+        elif delivery_mode == "simulated":
+            data["email_address"] = "simulate-delivered@notification.canada.ca"
+
+        upload = mocker.patch(
+            "app.v2.notifications.post_notifications.document_download_client.upload_document",
+            return_value=document_download_response(
+                {"sending_method": "attach", "mime_type": "image/png", "filename": "chart.png"}
+            ),
+        )
+        publish = mocker.patch("app.email_normal_publish.publish")
+
+        response = client.post(
+            "/v2/notifications/email",
+            json=data,
+            headers=[create_authorization_header(service_id=service.id)],
+        )
+
+        assert response.status_code == 201, response.get_data(as_text=True)
+        result = response.get_json()
+        assert validate(result, post_email_response) == result
+        assert "Usage chart" in result["content"]["body"]
+        assert "inline_image" not in result["content"]["body"]
+
+        if delivery_mode == "simulated":
+            upload.assert_not_called()
+            publish.assert_not_called()
+            assert Notification.query.count() == 0
+            assert ScheduledNotification.query.count() == 0
+            return
+
+        upload.assert_called_once_with(
+            service.id, {"file": inline_image_data, "filename": "chart.png", "sending_method": "attach"}
+        )
+        if delivery_mode == "scheduled":
+            publish.assert_not_called()
+            scheduled = ScheduledNotification.query.one()
+            assert str(scheduled.notification_id) == result["id"]
+            assert scheduled.scheduled_for == datetime(2026, 12, 4, 12)
+            assert Notification.query.count() == 0
+            personalisation = scheduled.personalisation
+        else:
+            publish.assert_called_once()
+            queued = signer_notification.verify(publish.call_args.args[0])
+            assert queued["id"] == result["id"]
+            personalisation = queued["personalisation"]
+            assert Notification.query.count() == 0
+            assert ScheduledNotification.query.count() == 0
+
+        document = personalisation["chart"]["document"]
+        metadata = document["inline_image"]
+        assert document["sending_method"] == "attach"
+        assert uuid.UUID(metadata["content_id"]).hex == metadata["content_id"]
+        assert metadata == {"content_id": metadata["content_id"], "alt_text": "Usage chart", **sizing}
+        assert "file" not in personalisation["chart"]
+
+    @pytest.mark.parametrize(
+        "enabled,listed,status,message",
+        [
+            (False, True, 400, "Inline images are not enabled"),
+            (True, False, 403, "Inline images are not enabled for this service"),
+        ],
+    )
+    def test_post_inline_image_rejected_before_upload_or_queueing(
+        self, notify_api, client, inline_image_request, monkeypatch, mocker, enabled, listed, status, message
+    ):
+        service, data = inline_image_request
+        monkeypatch.setitem(notify_api.config, "FF_ENABLE_INLINE_IMAGES", enabled)
+        monkeypatch.setitem(notify_api.config, "INLINE_IMAGE_SERVICE_IDS", [str(service.id)] if listed else [])
+        upload = mocker.patch("app.v2.notifications.post_notifications.document_download_client.upload_document")
+        publish = mocker.patch("app.email_normal_publish.publish")
+
+        response = client.post("/v2/notifications/email", json=data, headers=[create_authorization_header(service_id=service.id)])
+
+        assert response.status_code == status
+        assert message in response.get_json()["errors"][0]["message"]
+        upload.assert_not_called()
+        publish.assert_not_called()
+        assert Notification.query.count() == 0
+        assert ScheduledNotification.query.count() == 0
+
+    @pytest.mark.parametrize("sending_method,mime_type", [("link", "image/png"), ("attach", "image/jpeg")])
+    def test_post_inline_image_rejects_mismatched_document_metadata(
+        self, client, inline_image_request, mocker, mock_annual_limits, sending_method, mime_type
+    ):
+        service, data = inline_image_request
+        upload = mocker.patch(
+            "app.v2.notifications.post_notifications.document_download_client.upload_document",
+            return_value=document_download_response({"sending_method": sending_method, "mime_type": mime_type}),
+        )
+        publish = mocker.patch("app.email_normal_publish.publish")
+
+        response = client.post("/v2/notifications/email", json=data, headers=[create_authorization_header(service_id=service.id)])
+
+        assert response.status_code == 502
+        assert response.get_json()["errors"][0]["message"] == "Uploaded inline image metadata does not match the image"
+        upload.assert_called_once()
+        publish.assert_not_called()
+        assert Notification.query.count() == 0
+
+
 class TestSendingDocuments:
     @pytest.mark.parametrize(
         "filename, file_data, sending_method",
@@ -1671,7 +1810,7 @@ class TestSendingDocuments:
 
         assert response.status_code == 400
         resp_json = json.loads(response.get_data(as_text=True))
-        assert f"personalisation {sending_method} is not one of [attach, link]" in resp_json["errors"][0]["message"]
+        assert f"personalisation {sending_method} is not one of [attach, link, inline]" in resp_json["errors"][0]["message"]
 
     @pytest.mark.parametrize(
         "file_data, expected_message",
