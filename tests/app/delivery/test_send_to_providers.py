@@ -1,8 +1,9 @@
 import uuid
 from collections import namedtuple
+from copy import deepcopy
 from datetime import datetime
 from unittest import TestCase
-from unittest.mock import ANY, MagicMock, call
+from unittest.mock import ANY, MagicMock, Mock, call
 
 import pytest
 from flask import current_app
@@ -32,6 +33,7 @@ from app.models import (
     KEY_TYPE_NORMAL,
     KEY_TYPE_TEAM,
     KEY_TYPE_TEST,
+    UPLOAD_DOCUMENT,
     EmailBranding,
     Notification,
     Service,
@@ -1321,6 +1323,151 @@ def test_file_attachment_max_retries(mocker, notify_db, notify_db_session, docum
     send_to_providers.send_email_to_provider(db_notification)
     assert mock_logger.call_count == 1
     assert "Max retries exceeded" in mock_logger.call_args[0][0]
+
+
+@pytest.fixture
+def inline_image_notification(notify_api, notify_db_session, monkeypatch):
+    service = create_service(service_permissions=["email", UPLOAD_DOCUMENT])
+    template = create_template(service=service, template_type="email", content="Your chart:\n\n((chart))")
+    monkeypatch.setitem(notify_api.config, "FF_ENABLE_INLINE_IMAGES", True)
+    monkeypatch.setitem(notify_api.config, "INLINE_IMAGE_SERVICE_IDS", [str(service.id)])
+    return save_notification(
+        create_notification(
+            template=template,
+            personalisation={
+                "chart": document_download_response(
+                    {
+                        "id": ATTACHMENT_DOCUMENT_ID,
+                        "direct_file_url": "https://untrusted.invalid/image?key=abc-123_XYZ",
+                        "sending_method": "attach",
+                        "filename": "chart.png",
+                        "mime_type": "image/png",
+                        "inline_image": {"content_id": "chart-123", "alt_text": "Usage chart"},
+                    }
+                )
+            },
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "sizing,with_attachment",
+    [({}, False), ({"display_size": "original"}, True), ({"max_width": 1200}, True)],
+)
+def test_send_inline_image_to_provider_and_persist(
+    mocker, notify_db_session, inline_image_notification, inline_image_data, document_download_api_host, sizing, with_attachment
+):
+    notification = inline_image_notification
+    personalisation = deepcopy(notification.personalisation)
+    personalisation["chart"]["document"]["inline_image"].update(sizing)
+    if with_attachment:
+        personalisation["attachment"] = document_download_response(
+            {
+                "id": str(uuid.uuid4()),
+                "direct_file_url": "https://untrusted.invalid/file?key=abc-123_XYZ",
+                "sending_method": "attach",
+                "filename": "file.pdf",
+                "mime_type": "application/pdf",
+            }
+        )
+    notification.personalisation = personalisation
+    original = deepcopy(personalisation)
+    mocker.patch("app.delivery.send_to_providers.bounce_rate_client")
+    statsd = mocker.patch("app.delivery.send_to_providers.statsd_client")
+    scan = mocker.patch(
+        "app.delivery.send_to_providers.document_download_client.check_scan_verdict", return_value=Mock(status_code=200)
+    )
+    download = mocker.patch(
+        "app.delivery.send_to_providers.PoolManager.request",
+        side_effect=[Mock(status=200, data=inline_image_data), Mock(status=200, data=b"pdf content")],
+    )
+    send = mocker.patch("app.aws_ses_client.send_email", return_value="inline-reference")
+
+    send_to_providers.send_email_to_provider(notification)
+
+    scan.assert_any_call(notification.service_id, ATTACHMENT_DOCUMENT_ID, "attach")
+    assert download.call_args_list[0] == call(
+        "GET",
+        url=(
+            f"{DOCUMENT_DOWNLOAD_API_HOST}/services/{notification.service_id}"
+            f"/documents/{ATTACHMENT_DOCUMENT_ID}?key=abc-123_XYZ&sending_method=attach"
+        ),
+        redirect=False,
+    )
+    assert download.call_count == (2 if with_attachment else 1)
+    send.assert_called_once()
+    sent = send.call_args.kwargs
+    assert sent["inline_images"] == [
+        {"name": "chart.png", "data": inline_image_data, "mime_type": "image/png", "content_id": "chart-123"}
+    ]
+    assert sent["attachments"] == (
+        [{"name": "file.pdf", "data": b"pdf content", "mime_type": "application/pdf"}] if with_attachment else []
+    )
+    assert '<img src="cid:chart-123"' in sent["html_body"]
+    assert "Usage chart" in sent["body"]
+    assert "inline_image" not in sent["body"]
+    if "max_width" in sizing:
+        assert "max-width: 1200px; width: auto;" in sent["html_body"]
+    elif sizing.get("display_size") == "original":
+        assert "max-width: none; width: auto;" in sent["html_body"]
+    notify_db_session.session.expire_all()
+    persisted = Notification.query.get(notification.id)
+    assert persisted.status == "sending"
+    assert persisted.reference == "inline-reference"
+    assert persisted.sent_by == "ses"
+    assert persisted.personalisation == original
+    statsd.incr.assert_any_call("email.with-attachments.process_type-normal")
+
+
+@pytest.mark.parametrize("scan_status", [408, 422])
+def test_inline_image_scan_failure_does_not_send_or_advance_notification(mocker, inline_image_notification, scan_status):
+    notification = inline_image_notification
+    mocker.patch(
+        "app.delivery.send_to_providers.document_download_client.check_scan_verdict", return_value=Mock(status_code=scan_status)
+    )
+    download = mocker.patch("app.delivery.send_to_providers.PoolManager.request")
+    send = mocker.patch("app.aws_ses_client.send_email")
+
+    with pytest.raises(DocumentDownloadException, match="Inline image scan did not succeed"):
+        send_to_providers.send_email_to_provider(notification)
+
+    download.assert_not_called()
+    send.assert_not_called()
+    assert Notification.query.get(notification.id).status == "created"
+
+
+@pytest.mark.parametrize(
+    "failure,message",
+    [
+        ("oversized", "Inline image exceeds the attachment size limit"),
+        ("mime_mismatch", "Inline image content does not match its MIME type"),
+        ("download_failure", "Inline image download failed"),
+    ],
+)
+def test_invalid_inline_image_download_does_not_send_or_advance_notification(
+    notify_api, monkeypatch, mocker, inline_image_notification, inline_image_data, failure, message
+):
+    notification = inline_image_notification
+    image = inline_image_data
+    status = 200
+    if failure == "oversized":
+        monkeypatch.setitem(notify_api.config, "ATTACHMENT_SIZE_LIMIT", len(image) - 1)
+    elif failure == "mime_mismatch":
+        personalisation = deepcopy(notification.personalisation)
+        personalisation["chart"]["document"]["mime_type"] = "image/jpeg"
+        notification.personalisation = personalisation
+    else:
+        status = 302
+    mocker.patch("app.delivery.send_to_providers.document_download_client.check_scan_verdict", return_value=Mock(status_code=200))
+    download = mocker.patch("app.delivery.send_to_providers.PoolManager.request", return_value=Mock(status=status, data=image))
+    send = mocker.patch("app.aws_ses_client.send_email")
+
+    with pytest.raises(DocumentDownloadException, match=message):
+        send_to_providers.send_email_to_provider(notification)
+
+    download.assert_called_once()
+    send.assert_not_called()
+    assert Notification.query.get(notification.id).status == "created"
 
 
 @pytest.mark.parametrize(
