@@ -1,6 +1,6 @@
 import pytest
 
-from app.models import BRANDING_ORG_NEW, EmailBranding
+from app.models import BRANDING_FIP, BRANDING_ORG_NEW, EmailBranding
 from tests.app.db import create_email_branding
 
 
@@ -99,6 +99,26 @@ def test_get_email_branding_by_id(admin_request, notify_db, sample_user, notify_
     assert response["email_branding"]["created_by_id"] == str(sample_user.id)
 
 
+def test_get_email_branding_by_id_with_fip_brand_type(admin_request, notify_db, sample_user, notify_db_session):
+    email_branding = EmailBranding(
+        name="FIP branding",
+        logo="/path/fip-logo.png",
+        brand_type=BRANDING_FIP,
+        created_by_id=sample_user.id,
+    )
+    notify_db.session.add(email_branding)
+    notify_db.session.commit()
+
+    response = admin_request.get(
+        "email_branding.get_email_branding_by_id",
+        _expected_status=200,
+        email_branding_id=email_branding.id,
+    )
+
+    assert response["email_branding"]["brand_type"] == BRANDING_FIP
+    assert response["email_branding"]["logo"] == "/path/fip-logo.png"
+
+
 def test_post_create_email_branding(admin_request, sample_user, notify_db_session):
     data = {
         "name": "test email_branding",
@@ -117,6 +137,24 @@ def test_post_create_email_branding(admin_request, sample_user, notify_db_sessio
     assert data["brand_type"] == response["data"]["brand_type"]
     assert data["alt_text_en"] == response["data"]["alt_text_en"]
     assert data["alt_text_fr"] == response["data"]["alt_text_fr"]
+
+
+def test_post_create_email_branding_with_fip_brand_type(admin_request, sample_user, notify_db_session):
+    data = {
+        "name": "FIP email branding",
+        "logo": "/images/fip-logo.png",
+        "brand_type": BRANDING_FIP,
+        "alt_text_en": "FIP logo",
+        "alt_text_fr": "Logo du GC",
+        "created_by_id": str(sample_user.id),
+    }
+
+    response = admin_request.post("email_branding.create_email_branding", _data=data, _expected_status=201)
+    email_branding = EmailBranding.query.filter_by(name=data["name"]).one()
+
+    assert email_branding.brand_type == BRANDING_FIP
+    assert response["data"]["brand_type"] == BRANDING_FIP
+    assert response["data"]["logo"] == data["logo"]
 
 
 def test_post_create_email_branding_without_brand_type_defaults(admin_request, sample_user, notify_db_session):
@@ -274,6 +312,20 @@ def test_post_update_email_branding_returns_400_if_name_is_duplicate(admin_reque
     assert update_response["message"] == "Email branding already exists, name must be unique."
 
 
+def test_post_update_email_branding_with_fip_brand_type(admin_request, sample_user, notify_db_session):
+    email_branding = create_email_branding(name="FIP email branding", logo="/images/fip-logo.png")
+    response = admin_request.post(
+        "email_branding.update_email_branding",
+        _data={"brand_type": BRANDING_FIP, "updated_by_id": str(sample_user.id)},
+        email_branding_id=email_branding.id,
+        _expected_status=200,
+    )
+
+    assert response["data"]["brand_type"] == BRANDING_FIP
+    assert response["data"]["logo"] == "/images/fip-logo.png"
+    assert EmailBranding.query.get(email_branding.id).brand_type == BRANDING_FIP
+
+
 @pytest.mark.parametrize(
     "data_update",
     [
@@ -352,7 +404,7 @@ def test_create_email_branding_reject_invalid_brand_type(admin_request):
 
     expect = (
         "brand_type NOT A TYPE is not one of "
-        "[custom_logo, both_english, both_french, custom_logo_with_background_colour, no_branding]"
+        "[custom_logo, both_english, both_french, custom_logo_with_background_colour, no_branding, fip]"
     )
     assert response["errors"][0]["message"] == expect
 
@@ -372,6 +424,6 @@ def test_update_email_branding_reject_invalid_brand_type(admin_request, sample_u
 
     expect = (
         "brand_type NOT A TYPE is not one of "
-        "[custom_logo, both_english, both_french, custom_logo_with_background_colour, no_branding]"
+        "[custom_logo, both_english, both_french, custom_logo_with_background_colour, no_branding, fip]"
     )
     assert response["errors"][0]["message"] == expect

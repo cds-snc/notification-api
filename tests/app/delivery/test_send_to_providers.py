@@ -27,6 +27,7 @@ from app.exceptions import (
 from app.models import (
     BRANDING_BOTH_EN,
     BRANDING_BOTH_FR,
+    BRANDING_FIP,
     BRANDING_ORG_BANNER_NEW,
     BRANDING_ORG_NEW,
     KEY_TYPE_NORMAL,
@@ -893,6 +894,7 @@ def test_get_html_email_renderer_should_return_for_normal_service(sample_service
         (BRANDING_BOTH_EN, True, False),
         (BRANDING_BOTH_FR, False, True),
         (BRANDING_ORG_BANNER_NEW, False, False),
+        (BRANDING_FIP, False, False),
     ],
 )
 def test_get_html_email_renderer_with_branding_details(
@@ -914,6 +916,7 @@ def test_get_html_email_renderer_with_branding_details(
 
     assert options["fip_banner_english"] == fip_banner_english
     assert options["fip_banner_french"] == fip_banner_french
+    assert options["branding_type"] == branding_type
     assert options["brand_colour"] == "#000000"
     assert options["brand_text"] == "League of Justice"
     assert options["brand_name"] == "Justice League"

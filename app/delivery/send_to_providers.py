@@ -733,6 +733,7 @@ def get_html_email_options(service: Service):
         "fip_banner_english": service.email_branding.brand_type == BRANDING_BOTH_EN,
         "fip_banner_french": service.email_branding.brand_type == BRANDING_BOTH_FR,
         "logo_with_background_colour": service.email_branding.brand_type == BRANDING_ORG_BANNER_NEW,
+        "branding_type": service.email_branding.brand_type,
         "brand_colour": service.email_branding.colour,
         "brand_logo": logo_url,
         "brand_text": service.email_branding.text,

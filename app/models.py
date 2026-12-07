@@ -307,12 +307,14 @@ BRANDING_BOTH_EN = "both_english"
 BRANDING_BOTH_FR = "both_french"
 BRANDING_ORG_BANNER_NEW = "custom_logo_with_background_colour"
 BRANDING_NO_BRANDING = "no_branding"
+BRANDING_FIP = "fip"
 BRANDING_TYPES = [
     BRANDING_ORG_NEW,
     BRANDING_BOTH_EN,
     BRANDING_BOTH_FR,
     BRANDING_ORG_BANNER_NEW,
     BRANDING_NO_BRANDING,
+    BRANDING_FIP,
 ]
 
 
