@@ -407,7 +407,7 @@ class BaseTemplateSchema(BaseSchema):
 
     class Meta(BaseSchema.Meta):
         model = models.Template
-        exclude = ("jobs", "service_id", "service_letter_contact_id")
+        exclude = ("jobs", "service_id", "service_letter_contact_id", "header_email_branding")
 
 
 class TemplateSchema(BaseTemplateSchema):
@@ -440,7 +440,7 @@ class TemplateSchema(BaseTemplateSchema):
 class ReducedTemplateSchema(TemplateSchema):
     class Meta(BaseSchema.Meta):
         model = models.Template
-        exclude = ["content", "jobs", "service_id", "service_letter_contact_id"]
+        exclude = ["content", "jobs", "service_id", "service_letter_contact_id", "header_email_branding"]
 
 
 class TemplateHistorySchema(BaseSchema):
@@ -461,6 +461,7 @@ class TemplateHistorySchema(BaseSchema):
 
     class Meta(BaseSchema.Meta):
         model = models.TemplateHistory
+        exclude = ("header_email_branding",)
 
 
 class FilesSchema(BaseSchema):

@@ -8,15 +8,16 @@ from unittest.mock import ANY, MagicMock, Mock, call
 import pytest
 from flask import current_app
 from notifications_utils.recipients import validate_and_format_phone_number
+from sqlalchemy import event
 
 import app
-from app import aws_sns_client
+from app import aws_sns_client, db
 from app.config import Config
 from app.dao import notifications_dao, provider_details_dao
 from app.dao.provider_details_dao import (
     dao_switch_sms_provider_to_provider_with_identifier,
 )
-from app.dao.templates_dao import dao_update_template
+from app.dao.templates_dao import dao_get_template_by_id, dao_update_template
 from app.delivery import send_to_providers
 from app.exceptions import (
     DocumentDownloadException,
@@ -40,6 +41,7 @@ from app.models import (
 )
 from tests.app.conftest import create_sample_email_template, document_download_response
 from tests.app.db import (
+    create_email_branding,
     create_notification,
     create_reply_to_email,
     create_service,
@@ -939,6 +941,132 @@ def test_get_html_email_renderer_with_branding_details_and_render_fip_banner_eng
         "alt_text_en": None,
         "alt_text_fr": None,
     }
+
+
+@pytest.fixture
+def branded_email_template(sample_service):
+    sample_service.email_branding = None
+    sample_service.default_branding_is_french = False
+    sample_service.default_header_type = "gc_fr"
+    return create_template(sample_service, template_type="email", subject="subject")
+
+
+def test_get_html_email_options_ignores_template_when_flag_off(notify_api, sample_service, branded_email_template):
+    branded_email_template.header_type = "none"
+    branded_email_template.footer_type = "none"
+
+    with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": False}):
+        options = send_to_providers.get_html_email_options(sample_service, branded_email_template)
+
+    assert options == send_to_providers.get_html_email_options(sample_service)
+    assert "show_footer" not in options
+
+
+def test_get_html_email_options_uses_legacy_output_for_null_template_fields(notify_api, sample_service, branded_email_template):
+    with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
+        options = send_to_providers.get_html_email_options(sample_service, branded_email_template)
+
+    assert options == send_to_providers.get_html_email_options(sample_service)
+
+
+@pytest.mark.parametrize(
+    "header_type, footer_type, expected",
+    [
+        ("gc_en", "wordmark", {"fip_banner_english": True, "fip_banner_french": False, "show_header": True, "show_footer": True}),
+        ("gc_fr", "none", {"fip_banner_english": False, "fip_banner_french": True, "show_header": True, "show_footer": False}),
+        (
+            "none",
+            "wordmark",
+            {"fip_banner_english": False, "fip_banner_french": False, "show_header": False, "show_footer": True},
+        ),
+        ("none", "none", {"fip_banner_english": False, "fip_banner_french": False, "show_header": False, "show_footer": False}),
+    ],
+)
+def test_get_html_email_options_renders_template_selections(
+    notify_api, sample_service, branded_email_template, header_type, footer_type, expected
+):
+    branded_email_template.header_type = header_type
+    branded_email_template.footer_type = footer_type
+
+    with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
+        options = send_to_providers.get_html_email_options(sample_service, branded_email_template)
+
+    assert {key: options[key] for key in expected} == expected
+
+
+def test_get_html_email_options_renders_custom_template_header(notify_api, sample_service, branded_email_template):
+    branding_id = create_email_branding(name="template logo", text="Template Logo").id
+    branded_email_template.header_type = "custom"
+    branded_email_template.header_email_branding_id = branding_id
+    branded_email_template.footer_type = "none"
+
+    with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
+        options = send_to_providers.get_html_email_options(sample_service, branded_email_template)
+
+    assert options["brand_name"] == "template logo"
+    assert options["brand_text"] == "Template Logo"
+    assert options["show_footer"] is False
+
+
+@pytest.mark.parametrize("historical", [False, True])
+@pytest.mark.parametrize("branding_enabled", [False, True])
+def test_custom_template_branding_is_loaded_in_template_query(
+    notify_api, sample_service, branded_email_template, historical, branding_enabled
+):
+    original_branding = create_email_branding(name="original logo")
+    current_branding = create_email_branding(name="current logo")
+    original_branding_id = original_branding.id
+    current_branding_id = current_branding.id
+    branded_email_template.header_type = "custom"
+    branded_email_template.header_email_branding_id = original_branding_id
+    branded_email_template.footer_type = "none"
+    dao_update_template(branded_email_template)
+    original_version = branded_email_template.version
+    branded_email_template.header_email_branding_id = current_branding_id
+    dao_update_template(branded_email_template)
+    template_id = branded_email_template.id
+    service_id = sample_service.id
+    db.session.remove()
+    service = db.session.get(Service, service_id)
+    legacy_options = send_to_providers.get_html_email_options(service)
+    statements = []
+
+    def record_statement(_connection, _cursor, statement, _parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    engines = {db.get_engine(bind="writer"), db.get_engine(bind="reader")}
+    for engine in engines:
+        event.listen(engine, "before_cursor_execute", record_statement)
+    try:
+        with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": branding_enabled}):
+            template = dao_get_template_by_id(
+                template_id, original_version if historical else None, load_email_branding=branding_enabled
+            )
+            options = send_to_providers.get_html_email_options(service, template)
+        if branding_enabled:
+            assert options["brand_name"] == ("original logo" if historical else "current logo")
+            assert options["show_footer"] is False
+        else:
+            assert options == legacy_options
+        assert len(statements) == 1
+        assert ("JOIN email_branding" in statements[0]) is branding_enabled
+    finally:
+        for engine in engines:
+            event.remove(engine, "before_cursor_execute", record_statement)
+
+
+def test_template_header_is_unchanged_when_service_default_changes(notify_api, sample_service, branded_email_template):
+    branded_email_template.header_type = "gc_fr"
+    branded_email_template.footer_type = "wordmark"
+
+    with set_config_values(notify_api, {"FF_TEMPLATE_EMAIL_BRANDING": True}):
+        before = send_to_providers.get_html_email_options(sample_service, branded_email_template)
+        sample_service.default_header_type = "gc_en"
+        after = send_to_providers.get_html_email_options(sample_service, branded_email_template)
+
+    assert before["fip_banner_french"] is True
+    assert after["fip_banner_french"] is True
 
 
 def test_get_html_email_renderer_prepends_logo_path(notify_api):
