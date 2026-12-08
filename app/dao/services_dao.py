@@ -23,6 +23,7 @@ from app.dao.permissions_dao import permission_dao
 from app.dao.service_sms_sender_dao import insert_service_sms_sender
 from app.dao.service_user_dao import dao_get_service_user
 from app.dao.template_folder_dao import dao_get_valid_template_folders_by_id
+from app.email_branding.selection import get_legacy_service_header
 from app.models import (
     CROWN_ORGANISATION_TYPES,
     EMAIL_TYPE,
@@ -391,6 +392,9 @@ def dao_create_service(
     elif service.organisation_type in NON_CROWN_ORGANISATION_TYPES:
         service.crown = False
     service.count_as_live = not user.platform_admin
+
+    if service.default_header_type is None:
+        service.default_header_type, service.default_header_email_branding_id = get_legacy_service_header(service)
 
     db.session.add(service)
 
