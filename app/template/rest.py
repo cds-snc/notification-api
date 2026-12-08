@@ -30,6 +30,7 @@ from app.dao.templates_dao import (
     dao_update_template_reply_to,
     get_precompiled_letter_template,
 )
+from app.email_branding.selection import TEMPLATE_BRANDING_FIELDS, prepare_template_branding
 from app.errors import InvalidRequest, register_errors
 from app.letters.utils import get_letter_pdf
 from app.models import (
@@ -99,6 +100,7 @@ def create_template(service_id):
     permissions = fetched_service.permissions
     organisation = fetched_service.organisation
     template_json = validate(request.get_json(), post_create_template_schema)
+    prepare_template_branding(template_json, fetched_service)
     folder = validate_parent_folder(template_json=template_json)
     new_template = Template.from_json(template_json, folder)
 
@@ -166,6 +168,7 @@ def update_template(service_id, template_id):
         raise InvalidRequest(errors, 403)
 
     data = request.get_json()
+    prepare_template_branding(data, fetched_template.service, fetched_template)
 
     # if redacting, don't update anything else
     if data.get("redact_personalisation") is True:
@@ -287,6 +290,7 @@ def _template_has_not_changed(current_data, updated_template):
             "template_category_id",
             "text_direction_rtl",
             "use_custom_unsubscribe_url",
+            *TEMPLATE_BRANDING_FIELDS,
         )
     )
 
