@@ -39,6 +39,7 @@ from app.aws.metrics import (
     put_batch_saving_bulk_created,
     put_batch_saving_bulk_processed,
 )
+from app.celery.error_registry import CeleryErrorCategory
 from app.config import Config, Priorities, QueueNames
 from app.dao.api_key_dao import update_last_used_api_key
 from app.dao.fact_notification_status_dao import (
@@ -48,10 +49,12 @@ from app.dao.files_dao import dao_get_ready_files_by_template_id
 from app.dao.inbound_sms_dao import dao_get_inbound_sms_by_id
 from app.dao.jobs_dao import dao_get_in_progress_jobs, dao_get_job_by_id, dao_update_job
 from app.dao.notifications_dao import (
+    dao_create_notification,
     dao_get_last_notification_added_for_job_id,
     dao_get_notification_history_by_reference,
     get_latest_sent_notification_for_job,
     get_notification_by_id,
+    get_notification_row_count_for_job,
     total_hard_bounces_grouped_by_hour,
     total_notifications_grouped_by_hour,
 )
@@ -75,6 +78,7 @@ from app.models import (
     KEY_TYPE_NORMAL,
     LETTER_TYPE,
     NORMAL,
+    NOTIFICATION_TECHNICAL_FAILURE,
     PRIORITY,
     SMS_TYPE,
     Job,
@@ -296,9 +300,41 @@ def __sending_limits_for_job_exceeded(service, job: Job, job_id):
     return False
 
 
+def _handoff_failed_notifications(
+    task: Any,
+    failures: list[tuple[SignedNotification, Optional[str]]],
+    notification_type: str,
+    receipt: Optional[UUID],
+) -> None:
+    try:
+        for signed_notification, service_id in failures:
+            retry_failed_batch_notification.apply_async(
+                (signed_notification, service_id, notification_type), queue=QueueNames.RETRY
+            )
+    except Exception as exc:
+        current_app.logger.exception(
+            "Batch saving: failed to hand off a %s notification for retry (receipt=%s)", notification_type, receipt
+        )
+        if not receipt and task.request.retries < task.max_retries:
+            raise task.retry(exc=exc, queue=QueueNames.RETRY)
+        current_app.logger.error(
+            "%s Batch saving: retry handoff failed for %s (receipt=%s); manual investigation required",
+            CeleryErrorCategory.UNKNOWN.value,
+            notification_type,
+            receipt,
+        )
+        raise
+
+
 @notify_celery.task(bind=True, name="save-smss", max_retries=5, default_retry_delay=300)
 @statsd(namespace="tasks")
-def save_smss(self, service_id: Optional[str], signed_notifications: List[SignedNotification], receipt: Optional[UUID]):
+def save_smss(
+    self,
+    service_id: Optional[str],
+    signed_notifications: List[SignedNotification],
+    receipt: Optional[UUID],
+    retry_mode: bool = False,
+):
     """
     Function that takes a list of signed notifications, stores
     them in the DB and then sends these to the queue. If the receipt
@@ -308,6 +344,9 @@ def save_smss(self, service_id: Optional[str], signed_notifications: List[Signed
     verified_notifications: List[VerifiedNotification] = []
     notification_id_queue: Dict[str, Optional[str]] = {}
     saved_notifications: List[Notification] = []
+    persisted = False
+    signed_and_verified: list[tuple[SignedNotification, VerifiedNotification]] = []
+    failed_notifications: list[tuple[SignedNotification, Optional[str]]] = []
     for signed_notification in signed_notifications:
         try:
             _notification = signer_notification.verify(signed_notification)
@@ -316,6 +355,8 @@ def save_smss(self, service_id: Optional[str], signed_notifications: List[Signed
             raise
         service_id = _notification.get("service_id", service_id)  # take it it out of the notification if it's there
         notification_id = _notification.get("id", create_uuid())
+        if (receipt or retry_mode or self.request.retries) and get_notification_by_id(notification_id):
+            continue
 
         # This prep work (lookups, reply-to resolution) previously ran unguarded: any exception here
         # escaped save_smss with zero logging, silently dropping the whole batch. Log before re-raising.
@@ -359,27 +400,36 @@ def save_smss(self, service_id: Optional[str], signed_notifications: List[Signed
                 "job_row_number": _notification.get("row_number", None),
             }
         except Exception:
-            current_app.logger.info(
+            current_app.logger.exception(
                 f"Batch saving: failed to prepare sms notification {notification_id} "
-                f"(service={service_id}, template={_notification.get('template')}) for persistence"
+                f"(service={service_id}, template={_notification.get('template')}, "
+                f"job={_notification.get('job')}, row={_notification.get('row_number')}, receipt={receipt}) for persistence"
             )
+            if retry_mode:
+                raise
+            failed_notifications.append((signed_notification, service_id))
+            continue
 
         verified_notifications.append(notification)
+        signed_and_verified.append((signed_notification, notification))
         notification_id_queue[notification_id] = notification.get("queue")  # type: ignore
         process_type = template.process_type  # type: ignore
+
+    _handoff_failed_notifications(self, failed_notifications, SMS_TYPE, receipt)
+
+    if not verified_notifications:
+        if receipt:
+            acknowledge_receipt(SMS_TYPE, None, receipt)
+        return
 
     try:
         # If the data is not present in the encrypted data then fallback on whats needed for process_job.
         saved_notifications = persist_notifications(verified_notifications)
+        persisted = True
         current_app.logger.info(
             f"Saved following notifications into db: {notification_id_queue.keys()} associated with receipt {receipt}"
         )
-        if receipt:
-            acknowledge_receipt(SMS_TYPE, process_type, receipt)
-            current_app.logger.debug(
-                f"Batch saving: receipt_id {receipt} removed from buffer queue for notification_id {notification_id} for process_type {process_type}"
-            )
-        else:
+        if not receipt:
             put_batch_saving_bulk_processed(
                 metrics_logger,
                 1,
@@ -388,21 +438,33 @@ def save_smss(self, service_id: Optional[str], signed_notifications: List[Signed
             )
 
     except SQLAlchemyError as e:
-        signed_and_verified = list(zip(signed_notifications, verified_notifications))
+        if retry_mode:
+            raise
         handle_batch_error_and_forward(self, signed_and_verified, SMS_TYPE, e, receipt)
     except Exception as e:
-        current_app.logger.info(
+        if retry_mode:
+            raise
+        current_app.logger.exception(
             f"Batch saving: unexpected error persisting notifications {list(notification_id_queue.keys())} "
             f"associated with receipt {receipt}: {e}"
         )
+        raise
 
     if saved_notifications:
         try_to_send_notifications_to_queue(notification_id_queue, saved_notifications)
+    if persisted and receipt:
+        acknowledge_receipt(SMS_TYPE, process_type, receipt)
 
 
 @notify_celery.task(bind=True, name="save-emails", max_retries=5, default_retry_delay=300)
 @statsd(namespace="tasks")
-def save_emails(self, _service_id: Optional[str], signed_notifications: List[SignedNotification], receipt: Optional[UUID]):
+def save_emails(
+    self,
+    _service_id: Optional[str],
+    signed_notifications: List[SignedNotification],
+    receipt: Optional[UUID],
+    retry_mode: bool = False,
+):
     """
     Function that takes a list of signed notifications, stores
     them in the DB and then sends these to the queue. If the receipt
@@ -412,6 +474,9 @@ def save_emails(self, _service_id: Optional[str], signed_notifications: List[Sig
     verified_notifications: List[VerifiedNotification] = []
     notification_id_queue: Dict[str, Optional[str]] = {}
     saved_notifications: List[Notification] = []
+    persisted = False
+    signed_and_verified: list[tuple[SignedNotification, VerifiedNotification]] = []
+    failed_notifications: list[tuple[SignedNotification, Optional[str]]] = []
 
     # temporarily cache services so we don't get them more than once each batch
     service_id_map = {}
@@ -424,6 +489,8 @@ def save_emails(self, _service_id: Optional[str], signed_notifications: List[Sig
             raise
         service_id = _notification.get("service_id", _service_id)  # take it it out of the notification if it's there
         notification_id = _notification.get("id", create_uuid())
+        if (receipt or retry_mode or self.request.retries) and get_notification_by_id(notification_id):
+            continue
 
         # This prep work (lookups, reply-to resolution) previously ran unguarded: any exception here
         # escaped save_emails with zero logging, silently dropping the whole batch. Log before re-raising.
@@ -471,27 +538,36 @@ def save_emails(self, _service_id: Optional[str], signed_notifications: List[Sig
                 "job_row_number": _notification.get("row_number", None),
             }
         except Exception:
-            current_app.logger.info(
+            current_app.logger.exception(
                 f"Batch saving: failed to prepare email notification {notification_id} "
-                f"(service={service_id}, template={_notification.get('template')}) for persistence"
+                f"(service={service_id}, template={_notification.get('template')}, "
+                f"job={_notification.get('job')}, row={_notification.get('row_number')}, receipt={receipt}) for persistence"
             )
+            if retry_mode:
+                raise
+            failed_notifications.append((signed_notification, service_id))
+            continue
 
         verified_notifications.append(notification)
+        signed_and_verified.append((signed_notification, notification))
         notification_id_queue[notification_id] = notification.get("queue")  # type: ignore
         process_type = template.process_type
+
+    _handoff_failed_notifications(self, failed_notifications, EMAIL_TYPE, receipt)
+
+    if not verified_notifications:
+        if receipt:
+            acknowledge_receipt(EMAIL_TYPE, None, receipt)
+        return
 
     try:
         # If the data is not present in the encrypted data then fallback on whats needed for process_job
         saved_notifications = persist_notifications(verified_notifications)
+        persisted = True
         current_app.logger.info(
             f"Saved following notifications into db: {notification_id_queue.keys()} associated with receipt {receipt}"
         )
-        if receipt:
-            acknowledge_receipt(EMAIL_TYPE, process_type, receipt)
-            current_app.logger.debug(
-                f"Batch saving: receipt_id {receipt} removed from buffer queue for notification_id {notification_id} for process_type {process_type}"
-            )
-        else:
+        if not receipt:
             put_batch_saving_bulk_processed(
                 metrics_logger,
                 1,
@@ -499,16 +575,77 @@ def save_emails(self, _service_id: Optional[str], signed_notifications: List[Sig
                 priority=process_type,  # type: ignore
             )
     except SQLAlchemyError as e:
-        signed_and_verified = list(zip(signed_notifications, verified_notifications))
+        if retry_mode:
+            raise
         handle_batch_error_and_forward(self, signed_and_verified, EMAIL_TYPE, e, receipt)
     except Exception as e:
-        current_app.logger.info(
+        if retry_mode:
+            raise
+        current_app.logger.exception(
             f"Batch saving: unexpected error persisting notifications {list(notification_id_queue.keys())} "
             f"associated with receipt {receipt}: {e}"
         )
+        raise
 
     if saved_notifications:
         try_to_send_notifications_to_queue(notification_id_queue, saved_notifications)
+    if persisted and receipt:
+        acknowledge_receipt(EMAIL_TYPE, process_type, receipt)
+
+
+@notify_celery.task(bind=True, name="retry-failed-batch-notification", max_retries=5, default_retry_delay=300)
+@statsd(namespace="tasks")
+def retry_failed_batch_notification(
+    self, signed_notification: SignedNotification, service_id: Optional[str], notification_type: str
+):
+    try:
+        if notification_type == SMS_TYPE:
+            save_smss(service_id, [signed_notification], None, retry_mode=True)
+        elif notification_type == EMAIL_TYPE:
+            save_emails(service_id, [signed_notification], None, retry_mode=True)
+        else:
+            raise ValueError(f"Unexpected notification type {notification_type}")
+    except Exception as exc:
+        if self.request.retries < self.max_retries and not isinstance(exc, BadSignature):
+            raise self.retry(exc=exc, queue=QueueNames.RETRY)
+
+        notification_id = None
+        try:
+            payload = signer_notification.verify(signed_notification)
+            notification_id = payload.get("id")
+            template = dao_get_template_by_id(payload.get("template"), payload.get("template_version"))
+            service = dao_fetch_service_by_id(payload.get("service_id", service_id))
+            if not notification_id or not payload.get("to") or template.service_id != service.id:
+                raise ValueError("Insufficient verified notification data for a technical-failure row")
+            if not get_notification_by_id(notification_id):
+                dao_create_notification(
+                    Notification(
+                        id=UUID(notification_id),
+                        to=payload["to"],
+                        service_id=service.id,
+                        template_id=template.id,
+                        template_version=template.version,
+                        notification_type=notification_type,
+                        key_type=payload.get("key_type", KEY_TYPE_NORMAL),
+                        job_id=payload.get("job"),
+                        job_row_number=payload.get("row_number"),
+                        created_at=datetime.utcnow(),
+                        status=NOTIFICATION_TECHNICAL_FAILURE,
+                    )
+                )
+        except Exception:
+            current_app.logger.exception(
+                "Batch saving: could not record technical-failure for notification %s; manual investigation required",
+                notification_id,
+            )
+        current_app.logger.error(
+            "%s Batch saving: notification %s exhausted preparation/persistence retries (service=%s, type=%s)",
+            CeleryErrorCategory.UNKNOWN.value,
+            notification_id,
+            service_id,
+            notification_type,
+        )
+        raise
 
 
 def try_to_send_notifications_to_queue(notification_id_queue, saved_notifications):
@@ -734,6 +871,12 @@ def process_incomplete_job(job_id):
 
     if last_notification_added:
         resume_from_row = last_notification_added.job_row_number + 1
+        saved_row_count = get_notification_row_count_for_job(job.service_id, job.id)
+        if saved_row_count != resume_from_row:
+            raise ValueError(
+                f"Job {job_id} has a missing notification before row {resume_from_row}; "
+                "automatic tail-only recovery would skip it"
+            )
     else:
         resume_from_row = 0  # no rows have been added yet, resume from row 0
 
@@ -874,11 +1017,11 @@ def acknowledge_receipt(notification_type: Any, process_type: Any, receipt: UUID
         (EMAIL_TYPE, BULK): email_bulk,
     }
     queue = queue_for.get((notification_type, process_type))
-    if queue is None:
+    if notification_type not in (SMS_TYPE, EMAIL_TYPE) or (queue is None and process_type is not None):
         raise ValueError(
             f"acknowledge_receipt: No queue found for receipt {receipt} notification type {notification_type} and process type {process_type}"
         )
-    if queue.acknowledge(receipt):
+    if queue is not None and queue.acknowledge(receipt):
         return
 
     current_app.logger.warning(f"acknowledge_receipt: trying to acknowledge inflight everywhere for receipt {receipt}")

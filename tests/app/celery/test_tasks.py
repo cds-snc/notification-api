@@ -6,6 +6,7 @@ from unittest.mock import ANY, MagicMock, Mock, call
 
 import pytest
 import requests_mock
+from flask import current_app
 from freezegun import freeze_time
 from notifications_utils.columns import Row
 from notifications_utils.recipients import RecipientCSV
@@ -35,7 +36,7 @@ from app import (
     signer_notification,
     signer_personalisation,
 )
-from app.celery import provider_tasks, tasks
+from app.celery import provider_tasks, scheduled_tasks, tasks
 from app.celery.tasks import (
     _cache_template_files_for_job,
     acknowledge_receipt,
@@ -47,6 +48,7 @@ from app.celery.tasks import (
     process_incomplete_jobs,
     process_job,
     process_rows,
+    retry_failed_batch_notification,
     s3,
     save_emails,
     save_smss,
@@ -63,6 +65,8 @@ from app.models import (
     BULK,
     EMAIL_TYPE,
     JOB_STATUS_ERROR,
+    JOB_STATUS_FINISHED,
+    JOB_STATUS_IN_PROGRESS,
     KEY_TYPE_NORMAL,
     LETTER_TYPE,
     NORMAL,
@@ -166,6 +170,475 @@ class TestChooseDatabaseQueue:
 
 @pytest.mark.usefixtures("notify_db_session")
 class TestBatchSaving:
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    @pytest.mark.parametrize("from_redis", [False, True], ids=["csv-job", "redis-inbox"])
+    @pytest.mark.parametrize("failed_index", [0, 1], ids=["first-row", "middle-row"])
+    def test_preparation_failure_saves_good_rows_and_hands_off_failed_row(
+        self, template_type, save_task, from_redis, failed_index, mocker
+    ):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        recipients = (
+            ["+16502532221", "+16502532222", "+16502532223"]
+            if template_type == SMS_TYPE
+            else ["one@example.com", "two@example.com", "three@example.com"]
+        )
+        notifications = []
+        for recipient in recipients:
+            notification = _notification_json(template, to=recipient)
+            notification["id"] = str(uuid.uuid4())
+            if from_redis:
+                notification["service_id"] = str(service.id)
+            notifications.append(notification)
+
+        failed_id = notifications[failed_index]["id"]
+        missing_template_id = str(uuid.uuid4())
+        notifications[failed_index]["template"] = missing_template_id
+        get_template = tasks.dao_get_template_by_id
+
+        def fail_missing_template(template_id, *args, **kwargs):
+            if str(template_id) == missing_template_id:
+                raise LookupError("template unavailable")
+            return get_template(template_id, *args, **kwargs)
+
+        mocker.patch("app.celery.tasks.dao_get_template_by_id", side_effect=fail_missing_template)
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+        retry = mocker.patch("app.celery.tasks.retry_failed_batch_notification.apply_async")
+        receipt = uuid.uuid4() if from_redis else None
+        service_id = None if from_redis else str(service.id)
+        signed = [signer_notification.sign(item) for item in notifications]
+
+        save_task(service_id, signed, receipt)
+
+        assert {str(item.id): item.to for item in Notification.query.all()} == {
+            item["id"]: item["to"] for item in notifications if item["id"] != failed_id
+        }
+        assert [call.args[0][0] for call in deliver.call_args_list] == [
+            item["id"] for item in notifications if item["id"] != failed_id
+        ]
+        retry.assert_called_once_with((signed[failed_index], str(service.id), template_type), queue=QueueNames.RETRY)
+        if from_redis:
+            acknowledge.assert_called_once_with(template_type, template.process_type, receipt)
+        else:
+            acknowledge.assert_not_called()
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    @pytest.mark.parametrize("from_redis", [False, True], ids=["csv-job", "redis-inbox"])
+    def test_successful_batch_saves_each_id_once_and_acknowledges_only_redis(self, template_type, save_task, from_redis, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        recipients = (
+            ["+16502532221", "+16502532222", "+16502532223"]
+            if template_type == SMS_TYPE
+            else ["one@example.com", "two@example.com", "three@example.com"]
+        )
+        notifications = []
+        for recipient in recipients:
+            notification = _notification_json(template, to=recipient)
+            notification["id"] = str(uuid.uuid4())
+            if from_redis:
+                notification["service_id"] = str(service.id)
+            notifications.append(notification)
+
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+        retry = mocker.patch.object(save_task, "retry")
+        receipt = uuid.uuid4() if from_redis else None
+        service_id = None if from_redis else str(service.id)
+
+        save_task(service_id, [signer_notification.sign(item) for item in notifications], receipt)
+
+        assert {str(item.id): item.to for item in Notification.query.all()} == {item["id"]: item["to"] for item in notifications}
+        assert [call.args[0][0] for call in deliver.call_args_list] == [item["id"] for item in notifications]
+        retry.assert_not_called()
+        if from_redis:
+            acknowledge.assert_called_once_with(template_type, template.process_type, receipt)
+        else:
+            acknowledge.assert_not_called()
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_all_failed_items_are_handed_off_before_receipt_is_acknowledged(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        notification["service_id"] = str(service.id)
+        signed = signer_notification.sign(notification)
+        mocker.patch("app.celery.tasks.dao_get_template_by_id", side_effect=LookupError("template unavailable"))
+        retry = mocker.patch("app.celery.tasks.retry_failed_batch_notification.apply_async")
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+        receipt = uuid.uuid4()
+
+        save_task(None, [signed], receipt)
+
+        retry.assert_called_once_with((signed, str(service.id), template_type), queue=QueueNames.RETRY)
+        acknowledge.assert_called_once_with(template_type, None, receipt)
+        assert Notification.query.count() == 0
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_failed_retry_handoff_keeps_receipt_and_does_not_save_partial_batch(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        good = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        good["id"] = str(uuid.uuid4())
+        bad = {**good, "id": str(uuid.uuid4()), "template": str(uuid.uuid4())}
+        get_template = tasks.dao_get_template_by_id
+
+        def fail_missing_template(template_id, *args, **kwargs):
+            if str(template_id) == bad["template"]:
+                raise LookupError("template unavailable")
+            return get_template(template_id, *args, **kwargs)
+
+        mocker.patch("app.celery.tasks.dao_get_template_by_id", side_effect=fail_missing_template)
+        mocker.patch(
+            "app.celery.tasks.retry_failed_batch_notification.apply_async", side_effect=RuntimeError("queue unavailable")
+        )
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+
+        with pytest.raises(RuntimeError, match="queue unavailable"):
+            save_task(str(service.id), [signer_notification.sign(good), signer_notification.sign(bad)], uuid.uuid4())
+
+        assert Notification.query.count() == 0
+        acknowledge.assert_not_called()
+        deliver.assert_not_called()
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_failed_csv_retry_handoff_retries_parent_without_persisting(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        mocker.patch("app.celery.tasks.dao_get_template_by_id", side_effect=LookupError("template unavailable"))
+        mocker.patch(
+            "app.celery.tasks.retry_failed_batch_notification.apply_async", side_effect=RuntimeError("queue unavailable")
+        )
+        retry = mocker.patch.object(save_task, "retry", side_effect=Retry)
+
+        with pytest.raises(Retry):
+            save_task(str(service.id), [signer_notification.sign(notification)], None)
+
+        retry.assert_called_once()
+        assert retry.call_args.kwargs["queue"] == QueueNames.RETRY
+        assert Notification.query.count() == 0
+
+    @pytest.mark.parametrize("template_type", [SMS_TYPE, EMAIL_TYPE])
+    def test_failed_notification_retries_then_saves_with_original_job_row(self, template_type, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(
+            template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com", row_number=2
+        )
+        notification["id"] = str(uuid.uuid4())
+        notification["job"] = str(create_job(template=template).id)
+        signed = signer_notification.sign(notification)
+        get_template = tasks.dao_get_template_by_id
+        lookup = mocker.patch("app.celery.tasks.dao_get_template_by_id", side_effect=LookupError("temporary lookup failure"))
+        retry = mocker.patch.object(retry_failed_batch_notification, "retry", side_effect=Retry)
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+
+        with pytest.raises(Retry):
+            retry_failed_batch_notification(signed, str(service.id), template_type)
+        retry.assert_called_once()
+        assert Notification.query.count() == 0
+
+        lookup.side_effect = get_template
+        retry_failed_batch_notification(signed, str(service.id), template_type)
+        retry_failed_batch_notification(signed, str(service.id), template_type)
+
+        saved = Notification.query.one()
+        assert str(saved.id) == notification["id"]
+        assert str(saved.job_id) == notification["job"]
+        assert saved.job_row_number == 2
+        deliver.assert_called_once()
+
+    @pytest.mark.parametrize("template_type", [SMS_TYPE, EMAIL_TYPE])
+    def test_exhausted_retry_records_technical_failure_when_template_exists(self, template_type, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        notification["sender_id"] = str(uuid.uuid4())
+        signed = signer_notification.sign(notification)
+        lookup = "dao_get_service_sms_senders_by_id" if template_type == SMS_TYPE else "dao_get_reply_to_by_id"
+        mocker.patch(f"app.celery.tasks.{lookup}", side_effect=LookupError("sender unavailable"))
+        mocker.patch.object(retry_failed_batch_notification, "max_retries", 0)
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+
+        with pytest.raises(LookupError, match="sender unavailable"):
+            retry_failed_batch_notification(signed, str(service.id), template_type)
+
+        saved = Notification.query.one()
+        assert str(saved.id) == notification["id"]
+        assert saved.status == "technical-failure"
+        deliver.assert_not_called()
+
+    @pytest.mark.parametrize("template_type", [SMS_TYPE, EMAIL_TYPE])
+    def test_exhausted_retry_without_template_alerts_without_creating_a_false_notification(self, template_type, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        signed = signer_notification.sign(notification)
+        mocker.patch("app.celery.tasks.dao_get_template_by_id", side_effect=LookupError("template unavailable"))
+        mocker.patch.object(retry_failed_batch_notification, "max_retries", 0)
+        fallback_log = mocker.patch.object(current_app.logger, "exception")
+        alert_log = mocker.patch.object(current_app.logger, "error")
+
+        with pytest.raises(LookupError, match="template unavailable"):
+            retry_failed_batch_notification(signed, str(service.id), template_type)
+
+        assert Notification.query.count() == 0
+        assert "could not record technical-failure" in fallback_log.call_args.args[0]
+        assert alert_log.call_args.args[1] == "CELERY_UNKNOWN_ERROR"
+        assert alert_log.call_args.args[2] == notification["id"]
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_delivery_queue_failure_does_not_acknowledge_redis_receipt(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        notification["service_id"] = str(service.id)
+        mocker.patch(
+            f"app.celery.provider_tasks.deliver_{template_type}.apply_async", side_effect=RuntimeError("queue unavailable")
+        )
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+
+        with pytest.raises(RuntimeError, match="queue unavailable"):
+            save_task(None, [signer_notification.sign(notification)], uuid.uuid4())
+
+        acknowledge.assert_not_called()
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="Part 2: immediate receipt replay skips a saved notification before delivery publish",
+    )
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_replay_after_save_before_delivery_publish_enqueues_once(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        notification["service_id"] = str(service.id)
+        signed = signer_notification.sign(notification)
+        receipt = uuid.uuid4()
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+        route_to_delivery = tasks.try_to_send_notifications_to_queue
+        route = mocker.patch("app.celery.tasks.try_to_send_notifications_to_queue", side_effect=RuntimeError("worker stopped"))
+
+        with pytest.raises(RuntimeError, match="worker stopped"):
+            save_task(None, [signed], receipt)
+
+        assert str(Notification.query.one().id) == notification["id"]
+        deliver.assert_not_called()
+        acknowledge.assert_not_called()
+
+        route.side_effect = route_to_delivery
+        save_task(None, [signed], receipt)
+
+        assert Notification.query.count() == 1
+        assert [call.args[0][0] for call in deliver.call_args_list] == [notification["id"]]
+        acknowledge.assert_called_once()
+        assert acknowledge.call_args.args[2] == receipt
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_replay_after_failure_before_database_save_enqueues_once(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        notification["service_id"] = str(service.id)
+        signed = signer_notification.sign(notification)
+        receipt = uuid.uuid4()
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+        persist_notifications = tasks.persist_notifications
+        persist = mocker.patch("app.celery.tasks.persist_notifications", side_effect=RuntimeError("worker stopped"))
+
+        with pytest.raises(RuntimeError, match="worker stopped"):
+            save_task(None, [signed], receipt)
+
+        assert Notification.query.count() == 0
+        deliver.assert_not_called()
+        acknowledge.assert_not_called()
+
+        persist.side_effect = persist_notifications
+        save_task(None, [signed], receipt)
+
+        assert str(Notification.query.one().id) == notification["id"]
+        assert [call.args[0][0] for call in deliver.call_args_list] == [notification["id"]]
+        acknowledge.assert_called_once()
+        assert acknowledge.call_args.args[2] == receipt
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_replay_after_delivery_publish_before_ack_does_not_enqueue_twice(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        notification["service_id"] = str(service.id)
+        signed = signer_notification.sign(notification)
+        receipt = uuid.uuid4()
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt", side_effect=RuntimeError("worker stopped"))
+
+        with pytest.raises(RuntimeError, match="worker stopped"):
+            save_task(None, [signed], receipt)
+
+        assert str(Notification.query.one().id) == notification["id"]
+        assert [call.args[0][0] for call in deliver.call_args_list] == [notification["id"]]
+        acknowledge.side_effect = None
+
+        save_task(None, [signed], receipt)
+
+        assert Notification.query.count() == 1
+        assert [call.args[0][0] for call in deliver.call_args_list] == [notification["id"]]
+        assert acknowledge.call_count == 2
+        assert all(call.args[2] == receipt for call in acknowledge.call_args_list)
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_stale_duplicate_preflight_does_not_enqueue_twice(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        notification["service_id"] = str(service.id)
+        signed = signer_notification.sign(notification)
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+        get_notification = tasks.get_notification_by_id
+        preflight_reads = 0
+
+        def stale_preflight(notification_id):
+            nonlocal preflight_reads
+            preflight_reads += 1
+            if preflight_reads <= 2:
+                return None
+            return get_notification(notification_id)
+
+        mocker.patch("app.celery.tasks.get_notification_by_id", side_effect=stale_preflight)
+        save_task(None, [signed], uuid.uuid4())
+        save_task(None, [signed], uuid.uuid4())
+
+        assert preflight_reads >= 3
+        assert str(Notification.query.one().id) == notification["id"]
+        assert [call.args[0][0] for call in deliver.call_args_list] == [notification["id"]]
+        assert acknowledge.call_count == 2
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_replay_after_delivery_publish_error_sends_only_missing_item(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        recipients = ["+16502532221", "+16502532222"] if template_type == SMS_TYPE else ["one@example.com", "two@example.com"]
+        notifications = []
+        for recipient in recipients:
+            notification = _notification_json(template, to=recipient)
+            notification["id"] = str(uuid.uuid4())
+            notification["service_id"] = str(service.id)
+            notifications.append(notification)
+        signed = [signer_notification.sign(item) for item in notifications]
+        published = []
+        failed_once = False
+
+        def publish(args, **kwargs):
+            nonlocal failed_once
+            if args[0] == notifications[1]["id"] and not failed_once:
+                failed_once = True
+                raise RuntimeError("queue unavailable")
+            published.append(args[0])
+
+        mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async", side_effect=publish)
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+        receipt = uuid.uuid4()
+
+        with pytest.raises(RuntimeError, match="queue unavailable"):
+            save_task(None, signed, receipt)
+
+        assert published == [notifications[0]["id"]]
+        assert {str(item.id) for item in Notification.query.all()} == {notifications[0]["id"]}
+        acknowledge.assert_not_called()
+
+        save_task(None, signed, receipt)
+
+        assert published == [item["id"] for item in notifications]
+        assert {str(item.id) for item in Notification.query.all()} == {item["id"] for item in notifications}
+        acknowledge.assert_called_once()
+        assert acknowledge.call_args.args[2] == receipt
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_replayed_redis_batch_and_retry_task_do_not_duplicate_delivery(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        recipients = (
+            ["+16502532221", "+16502532222", "+16502532223"]
+            if template_type == SMS_TYPE
+            else ["one@example.com", "two@example.com", "three@example.com"]
+        )
+        notifications = []
+        for recipient in recipients:
+            notification = _notification_json(template, to=recipient)
+            notification["id"] = str(uuid.uuid4())
+            notification["service_id"] = str(service.id)
+            notifications.append(notification)
+        signed = [signer_notification.sign(item) for item in notifications]
+        get_template = tasks.dao_get_template_by_id
+        failing_template_id = notifications[1]["template"]
+
+        def fail_second_template(template_id, *args, **kwargs):
+            if str(template_id) == failing_template_id and fail_second_template.unavailable:
+                raise LookupError("temporary template outage")
+            return get_template(template_id, *args, **kwargs)
+
+        fail_second_template.unavailable = True
+        # Fail only the middle item by giving it a separate template with the same service.
+        second_template = create_template(service=service, template_type=template_type)
+        notifications[1]["template"] = str(second_template.id)
+        signed[1] = signer_notification.sign(notifications[1])
+        failing_template_id = str(second_template.id)
+        mocker.patch("app.celery.tasks.dao_get_template_by_id", side_effect=fail_second_template)
+        retry = mocker.patch("app.celery.tasks.retry_failed_batch_notification.apply_async")
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+        acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+
+        save_task(None, signed, uuid.uuid4())
+        save_task(None, signed, uuid.uuid4())
+        assert retry.call_count == 2
+        assert Notification.query.count() == 2
+
+        fail_second_template.unavailable = False
+        retry_failed_batch_notification(signed[1], str(service.id), template_type)
+        retry_failed_batch_notification(signed[1], str(service.id), template_type)
+
+        assert {str(item.id) for item in Notification.query.all()} == {item["id"] for item in notifications}
+        assert {call.args[0][0] for call in deliver.call_args_list} == {item["id"] for item in notifications}
+        assert deliver.call_count == 3
+        assert acknowledge.call_count == 2
+
+    def test_csv_job_waits_for_failed_row_then_counts_technical_failure(self, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=SMS_TYPE)
+        job = create_job(template=template, notification_count=3, job_status=JOB_STATUS_IN_PROGRESS)
+        save_notification(create_notification(template, job, 0))
+        save_notification(create_notification(template, job, 2))
+        scheduled_tasks.mark_jobs_complete()
+        assert job.job_status == JOB_STATUS_IN_PROGRESS
+
+        notification = _notification_json(template, to="+16502532222", job_id=job.id, row_number=1)
+        notification["id"] = str(uuid.uuid4())
+        notification["sender_id"] = str(uuid.uuid4())
+        mocker.patch("app.celery.tasks.dao_get_service_sms_senders_by_id", side_effect=LookupError("sender unavailable"))
+        mocker.patch.object(retry_failed_batch_notification, "max_retries", 0)
+
+        with pytest.raises(LookupError, match="sender unavailable"):
+            retry_failed_batch_notification(signer_notification.sign(notification), str(service.id), SMS_TYPE)
+
+        scheduled_tasks.mark_jobs_complete()
+        assert job.job_status == JOB_STATUS_FINISHED
+        assert Notification.query.filter_by(job_id=job.id, job_row_number=1).one().status == "technical-failure"
+
     def test_save_emails(self, notify_db_session, mocker):
         service = create_service(research_mode=True)
 
@@ -384,7 +857,7 @@ class TestBatchSaving:
         )
 
         mock_deliver_sms.assert_not_called()
-        mock_persist_notifications.assert_called_once()
+        mock_persist_notifications.assert_not_called()
         mock_get_notification.assert_called_once_with(notification1["id"])
         mock_save_sms.assert_not_called()
         mock_acknowldege.assert_called_once_with(receipt)
@@ -416,7 +889,7 @@ class TestBatchSaving:
         )
 
         mock_deliver_email.assert_not_called()
-        mock_persist_notifications.assert_called_once()
+        mock_persist_notifications.assert_not_called()
         mock_get_notification.assert_called_once_with(notification1["id"])
         mock_save_email.assert_not_called()
         mock_acknowldege.assert_called_once_with(receipt)
@@ -2229,6 +2702,18 @@ class TestSendInboundSmsToService:
 
 
 class TestProcessIncompleteJob:
+    @pytest.mark.parametrize("saved_rows", [[0, 2], [0, 0, 2]])
+    def test_incomplete_job_does_not_skip_missing_row_before_later_saved_row(self, mocker, sample_template, saved_rows):
+        job = create_job(template=sample_template, notification_count=3, job_status=JOB_STATUS_ERROR)
+        for row_number in saved_rows:
+            save_notification(create_notification(sample_template, job, row_number))
+        save_sms = mocker.patch("app.celery.tasks.save_smss.apply_async")
+
+        with pytest.raises(ValueError, match="missing notification"):
+            process_incomplete_job(str(job.id))
+
+        save_sms.assert_not_called()
+
     def test_process_incomplete_job_sms(self, mocker, sample_template):
         mocker.patch(
             "app.celery.tasks.s3.get_job_from_s3",
