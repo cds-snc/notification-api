@@ -305,6 +305,7 @@ def _handoff_failed_notifications(
     notification_type: str,
     receipt: Optional[UUID],
 ) -> list[tuple[SignedNotification, Optional[str]]]:
+    """Attempt every one-item retry handoff and return inputs that were not submitted."""
     unsubmitted = []
     for signed_notification, service_id in failures:
         try:
@@ -328,6 +329,7 @@ def _handoff_failed_notifications(
 def _record_terminal_batch_failure(
     signed_notification: SignedNotification, service_id: Optional[str], notification_type: str, reason: str
 ) -> None:
+    """Record an exhausted item as technical-failure when safe; otherwise log for investigation."""
     notification_id = None
     try:
         payload = signer_notification.verify(signed_notification)
@@ -374,6 +376,7 @@ def _finish_failed_handoffs(
     notification_type: str,
     receipt: Optional[UUID],
 ) -> None:
+    """Keep Redis receipts for replay, or retry only missing CSV inputs before terminal handling."""
     if not unsubmitted:
         return
     if receipt:
@@ -405,11 +408,13 @@ def save_smss(
     receipt: Optional[UUID],
     retry_mode: bool = False,
 ):
-    """
-    Function that takes a list of signed notifications, stores
-    them in the DB and then sends these to the queue. If the receipt
-    is not None then it is passed to the RedisQueue to let it know it
-    can delete the inflight notifications.
+    """Prepare and save an SMS batch, then queue saved notifications for delivery.
+
+    Items that fail preparation are handed off for individual retry while good
+    items continue. On the normal Redis path, acknowledge the receipt only after
+    retry handoffs and delivery-queue publication succeed; a failed handoff keeps
+    the receipt available for replay. CSV handoff failures retry only unsubmitted
+    items. In retry_mode, errors propagate to the one-item retry task.
     """
     verified_notifications: List[VerifiedNotification] = []
     notification_id_queue: Dict[str, Optional[str]] = {}
@@ -548,11 +553,13 @@ def save_emails(
     receipt: Optional[UUID],
     retry_mode: bool = False,
 ):
-    """
-    Function that takes a list of signed notifications, stores
-    them in the DB and then sends these to the queue. If the receipt
-    is not None then it is passed to the RedisQueue to let it know it
-    can delete the inflight notifications.
+    """Prepare and save an Email batch, then queue saved notifications for delivery.
+
+    Items that fail preparation are handed off for individual retry while good
+    items continue. On the normal Redis path, acknowledge the receipt only after
+    retry handoffs and delivery-queue publication succeed; a failed handoff keeps
+    the receipt available for replay. CSV handoff failures retry only unsubmitted
+    items. In retry_mode, errors propagate to the one-item retry task.
     """
     verified_notifications: List[VerifiedNotification] = []
     notification_id_queue: Dict[str, Optional[str]] = {}
@@ -694,6 +701,7 @@ def save_emails(
 def retry_failed_batch_notification(
     self, signed_notification: SignedNotification, service_id: Optional[str], notification_type: str
 ):
+    """Retry preparation and persistence of one original signed item without blocking its batch."""
     try:
         if notification_type == SMS_TYPE:
             save_smss(service_id, [signed_notification], None, retry_mode=True)
