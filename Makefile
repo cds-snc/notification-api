@@ -8,7 +8,6 @@ GIT_BRANCH ?= $(shell git symbolic-ref --short HEAD 2> /dev/null || echo "detach
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
 AWS_PROFILE ?= notify-staging
 AWS_CLI ?= /usr/local/bin/aws
-LOCAL_UTILS_PATH ?= /notification-utils
 
 .PHONY: help
 help:
@@ -33,13 +32,6 @@ freeze-requirements:
 .PHONY: test-requirements
 test-requirements:
 	poetry check --lock
-
-.PHONY: use-local-utils
-use-local-utils: ## Use the local notification-utils checkout (editable) instead of the pinned git tag
-	@test -f "$(LOCAL_UTILS_PATH)/pyproject.toml" || { echo "No notification-utils checkout found at $(LOCAL_UTILS_PATH). Mount it there or run: make use-local-utils LOCAL_UTILS_PATH=/path/to/notification-utils"; exit 1; }
-	poetry run python -m pip install --no-deps -e "$(LOCAL_UTILS_PATH)"
-	@poetry run python -c "import notifications_utils; print('notifications_utils ->', notifications_utils.__file__)"
-	@echo "Restart Flask and any Celery workers to pick up the change. Re-run this after any 'poetry install'."
 
 .PHONY: use-remote-utils
 use-remote-utils: ## Revert notifications-utils to the git tag pinned in poetry.lock
