@@ -89,19 +89,13 @@ BEGIN
             SELECT
                 t.ctid AS row_id,
                 CASE
-                    WHEN eb.brand_type = 'no_branding' THEN 'none'
                     WHEN seb.email_branding_id IS NOT NULL THEN 'custom'
                     WHEN COALESCE(
                         s.default_branding_is_french, false
                     ) THEN 'gc_fr'
                     ELSE 'gc_en'
                 END AS header_type,
-                CASE
-                    WHEN seb.email_branding_id IS NOT NULL
-                      AND eb.brand_type != 'no_branding'
-                        THEN seb.email_branding_id
-                    ELSE NULL
-                END AS header_email_branding_id,
+                seb.email_branding_id AS header_email_branding_id,
                 CASE
                     WHEN seb.email_branding_id IS NULL
                       OR eb.brand_type IN (
@@ -149,19 +143,13 @@ BEGIN
             SELECT
                 t.ctid AS row_id,
                 CASE
-                    WHEN eb.brand_type = 'no_branding' THEN 'none'
                     WHEN seb.email_branding_id IS NOT NULL THEN 'custom'
                     WHEN COALESCE(
                         s.default_branding_is_french, false
                     ) THEN 'gc_fr'
                     ELSE 'gc_en'
                 END AS header_type,
-                CASE
-                    WHEN seb.email_branding_id IS NOT NULL
-                      AND eb.brand_type != 'no_branding'
-                        THEN seb.email_branding_id
-                    ELSE NULL
-                END AS header_email_branding_id,
+                seb.email_branding_id AS header_email_branding_id,
                 CASE
                     WHEN seb.email_branding_id IS NULL
                       OR eb.brand_type IN (
