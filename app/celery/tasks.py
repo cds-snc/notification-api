@@ -301,29 +301,99 @@ def __sending_limits_for_job_exceeded(service, job: Job, job_id):
 
 
 def _handoff_failed_notifications(
-    task: Any,
     failures: list[tuple[SignedNotification, Optional[str]]],
     notification_type: str,
     receipt: Optional[UUID],
-) -> None:
-    try:
-        for signed_notification, service_id in failures:
+) -> list[tuple[SignedNotification, Optional[str]]]:
+    unsubmitted = []
+    for signed_notification, service_id in failures:
+        try:
             retry_failed_batch_notification.apply_async(
                 (signed_notification, service_id, notification_type), queue=QueueNames.RETRY
             )
-    except Exception as exc:
+        except Exception:
+            payload = signer_notification.verify(signed_notification)
+            current_app.logger.exception(
+                "Batch saving: failed to hand off %s notification %s for retry (job=%s, row=%s, receipt=%s)",
+                notification_type,
+                payload.get("id"),
+                payload.get("job"),
+                payload.get("row_number"),
+                receipt,
+            )
+            unsubmitted.append((signed_notification, service_id))
+    return unsubmitted
+
+
+def _record_terminal_batch_failure(
+    signed_notification: SignedNotification, service_id: Optional[str], notification_type: str, reason: str
+) -> None:
+    notification_id = None
+    try:
+        payload = signer_notification.verify(signed_notification)
+        notification_id = payload.get("id")
+        template = dao_get_template_by_id(payload.get("template"), payload.get("template_version"))
+        service = dao_fetch_service_by_id(payload.get("service_id", service_id))
+        if not notification_id or not payload.get("to") or template.service_id != service.id:
+            raise ValueError("Insufficient verified notification data for a technical-failure row")
+        if not Notification.query.filter_by(id=notification_id).first():
+            dao_create_notification(
+                Notification(
+                    id=UUID(notification_id),
+                    to=payload["to"],
+                    service_id=service.id,
+                    template_id=template.id,
+                    template_version=template.version,
+                    notification_type=notification_type,
+                    key_type=payload.get("key_type", KEY_TYPE_NORMAL),
+                    job_id=payload.get("job"),
+                    job_row_number=payload.get("row_number"),
+                    created_at=datetime.utcnow(),
+                    status=NOTIFICATION_TECHNICAL_FAILURE,
+                )
+            )
+    except Exception:
         current_app.logger.exception(
-            "Batch saving: failed to hand off a %s notification for retry (receipt=%s)", notification_type, receipt
+            "Batch saving: could not record technical-failure for notification %s; manual investigation required",
+            notification_id,
         )
-        if not receipt and task.request.retries < task.max_retries:
-            raise task.retry(exc=exc, queue=QueueNames.RETRY)
-        current_app.logger.error(
-            "%s Batch saving: retry handoff failed for %s (receipt=%s); manual investigation required",
-            CeleryErrorCategory.UNKNOWN.value,
+    current_app.logger.error(
+        "%s Batch saving: notification %s exhausted %s retries (service=%s, type=%s)",
+        CeleryErrorCategory.UNKNOWN.value,
+        notification_id,
+        reason,
+        service_id,
+        notification_type,
+    )
+
+
+def _finish_failed_handoffs(
+    task: Any,
+    unsubmitted: list[tuple[SignedNotification, Optional[str]]],
+    service_id: Optional[str],
+    notification_type: str,
+    receipt: Optional[UUID],
+) -> None:
+    if not unsubmitted:
+        return
+    if receipt:
+        current_app.logger.warning(
+            "Batch saving: %s %s retry handoffs failed; keeping receipt %s for replay",
+            len(unsubmitted),
             notification_type,
             receipt,
         )
-        raise
+        return
+    if task.request.retries < task.max_retries:
+        raise task.retry(
+            args=(service_id, [signed for signed, _ in unsubmitted], None),
+            queue=QueueNames.RETRY,
+            exc=RuntimeError(f"{len(unsubmitted)} {notification_type} retry handoffs failed"),
+        )
+
+    for signed_notification, item_service_id in unsubmitted:
+        _record_terminal_batch_failure(signed_notification, item_service_id, notification_type, "retry handoff")
+    raise RuntimeError(f"{len(unsubmitted)} {notification_type} retry handoffs exhausted parent retries")
 
 
 @notify_celery.task(bind=True, name="save-smss", max_retries=5, default_retry_delay=300)
@@ -415,10 +485,11 @@ def save_smss(
         notification_id_queue[notification_id] = notification.get("queue")  # type: ignore
         process_type = template.process_type  # type: ignore
 
-    _handoff_failed_notifications(self, failed_notifications, SMS_TYPE, receipt)
+    unsubmitted = _handoff_failed_notifications(failed_notifications, SMS_TYPE, receipt)
 
     if not verified_notifications:
-        if receipt:
+        _finish_failed_handoffs(self, unsubmitted, service_id, SMS_TYPE, receipt)
+        if receipt and not unsubmitted:
             acknowledge_receipt(SMS_TYPE, None, receipt)
         return
 
@@ -440,7 +511,7 @@ def save_smss(
     except SQLAlchemyError as e:
         if retry_mode:
             raise
-        handle_batch_error_and_forward(self, signed_and_verified, SMS_TYPE, e, receipt)
+        handle_batch_error_and_forward(self, signed_and_verified, SMS_TYPE, e, None if unsubmitted else receipt)
     except Exception as e:
         if retry_mode:
             raise
@@ -450,9 +521,21 @@ def save_smss(
         )
         raise
 
-    if saved_notifications:
-        try_to_send_notifications_to_queue(notification_id_queue, saved_notifications)
-    if persisted and receipt:
+    try:
+        if saved_notifications:
+            try_to_send_notifications_to_queue(notification_id_queue, saved_notifications)
+    except Exception:
+        if unsubmitted and not receipt:
+            current_app.logger.exception("Batch saving: delivery publish failed while retry handoffs were pending")
+            missing_good = [
+                (signed, service_id)
+                for signed, notification in signed_and_verified
+                if not Notification.query.filter_by(id=notification["notification_id"]).first()
+            ]
+            _finish_failed_handoffs(self, unsubmitted + missing_good, service_id, SMS_TYPE, receipt)
+        raise
+    _finish_failed_handoffs(self, unsubmitted, service_id, SMS_TYPE, receipt)
+    if persisted and receipt and not unsubmitted:
         acknowledge_receipt(SMS_TYPE, process_type, receipt)
 
 
@@ -553,10 +636,11 @@ def save_emails(
         notification_id_queue[notification_id] = notification.get("queue")  # type: ignore
         process_type = template.process_type
 
-    _handoff_failed_notifications(self, failed_notifications, EMAIL_TYPE, receipt)
+    unsubmitted = _handoff_failed_notifications(failed_notifications, EMAIL_TYPE, receipt)
 
     if not verified_notifications:
-        if receipt:
+        _finish_failed_handoffs(self, unsubmitted, _service_id, EMAIL_TYPE, receipt)
+        if receipt and not unsubmitted:
             acknowledge_receipt(EMAIL_TYPE, None, receipt)
         return
 
@@ -577,7 +661,7 @@ def save_emails(
     except SQLAlchemyError as e:
         if retry_mode:
             raise
-        handle_batch_error_and_forward(self, signed_and_verified, EMAIL_TYPE, e, receipt)
+        handle_batch_error_and_forward(self, signed_and_verified, EMAIL_TYPE, e, None if unsubmitted else receipt)
     except Exception as e:
         if retry_mode:
             raise
@@ -587,9 +671,21 @@ def save_emails(
         )
         raise
 
-    if saved_notifications:
-        try_to_send_notifications_to_queue(notification_id_queue, saved_notifications)
-    if persisted and receipt:
+    try:
+        if saved_notifications:
+            try_to_send_notifications_to_queue(notification_id_queue, saved_notifications)
+    except Exception:
+        if unsubmitted and not receipt:
+            current_app.logger.exception("Batch saving: delivery publish failed while retry handoffs were pending")
+            missing_good = [
+                (signed, _service_id)
+                for signed, notification in signed_and_verified
+                if not Notification.query.filter_by(id=notification["notification_id"]).first()
+            ]
+            _finish_failed_handoffs(self, unsubmitted + missing_good, _service_id, EMAIL_TYPE, receipt)
+        raise
+    _finish_failed_handoffs(self, unsubmitted, _service_id, EMAIL_TYPE, receipt)
+    if persisted and receipt and not unsubmitted:
         acknowledge_receipt(EMAIL_TYPE, process_type, receipt)
 
 
@@ -609,42 +705,7 @@ def retry_failed_batch_notification(
         if self.request.retries < self.max_retries and not isinstance(exc, BadSignature):
             raise self.retry(exc=exc, queue=QueueNames.RETRY)
 
-        notification_id = None
-        try:
-            payload = signer_notification.verify(signed_notification)
-            notification_id = payload.get("id")
-            template = dao_get_template_by_id(payload.get("template"), payload.get("template_version"))
-            service = dao_fetch_service_by_id(payload.get("service_id", service_id))
-            if not notification_id or not payload.get("to") or template.service_id != service.id:
-                raise ValueError("Insufficient verified notification data for a technical-failure row")
-            if not get_notification_by_id(notification_id):
-                dao_create_notification(
-                    Notification(
-                        id=UUID(notification_id),
-                        to=payload["to"],
-                        service_id=service.id,
-                        template_id=template.id,
-                        template_version=template.version,
-                        notification_type=notification_type,
-                        key_type=payload.get("key_type", KEY_TYPE_NORMAL),
-                        job_id=payload.get("job"),
-                        job_row_number=payload.get("row_number"),
-                        created_at=datetime.utcnow(),
-                        status=NOTIFICATION_TECHNICAL_FAILURE,
-                    )
-                )
-        except Exception:
-            current_app.logger.exception(
-                "Batch saving: could not record technical-failure for notification %s; manual investigation required",
-                notification_id,
-            )
-        current_app.logger.error(
-            "%s Batch saving: notification %s exhausted preparation/persistence retries (service=%s, type=%s)",
-            CeleryErrorCategory.UNKNOWN.value,
-            notification_id,
-            service_id,
-            notification_type,
-        )
+        _record_terminal_batch_failure(signed_notification, service_id, notification_type, "preparation/persistence")
         raise
 
 
