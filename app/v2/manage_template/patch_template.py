@@ -21,6 +21,7 @@ from app.v2.manage_template.get_template import _serialize_template
 from app.v2.manage_template.post_template import (
     _raise_if_content_or_name_over_limit,
     _template_category_error_response,
+    _validate_data_rates_notice,
 )
 from app.v2.manage_template.template_schemas import get_patch_request_schema
 from app.v2.template.template_schemas import get_template_by_id_request
@@ -42,7 +43,18 @@ def patch_manage_template(template_id):
                 TemplateCategoryValidationError.message,
             )
         raise
+
+    skip_data_rates_notice = data.pop("skip_data_rates_notice", False)
     template = templates_dao.dao_get_template_by_id_and_service_id(template_id, authenticated_service.id)
+    if "content" in data:
+        response = _validate_data_rates_notice(
+            template.template_type,
+            data["content"],
+            skip_data_rates_notice,
+        )
+        if response is not None:
+            return response
+
     if current_app.config["FF_TEMPLATE_EMAIL_BRANDING"]:
         prepare_template_branding(data, authenticated_service, template)
 

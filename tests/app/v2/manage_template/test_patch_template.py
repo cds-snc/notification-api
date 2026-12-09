@@ -2,6 +2,7 @@ import uuid
 
 from flask import json
 from notifications_utils.clients.redis import template_version_cache_key
+from notifications_utils.data_rates_notice import add_data_rates_notice
 from sqlalchemy.orm.exc import NoResultFound
 from tests import create_authorization_header
 from tests.app.db import create_template
@@ -265,3 +266,86 @@ class TestPatchTemplateV2ManageTemplate:
         assert f"template_category-{sample_template_category_bulk.id}" in deleted_keys
         assert f"template_category-{sample_template_category.id}" in deleted_keys
         assert "template_categories" in deleted_keys
+
+    def test_patch_sms_template_content_with_link_requires_data_rates_notice(
+        self, client, sample_service, create_api_key_with_manage_api_perm
+    ):
+        template = create_template(sample_service, template_type=SMS_TYPE)
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+
+        response = client.patch(
+            f"/v2/manage-template/{template.id}",
+            data=json.dumps({"content": "Use https://example.com to reset"}),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 400
+        data = json.loads(response.get_data(as_text=True))
+        assert data["errors"][0]["error"] == "DataRatesNoticeRequiredError"
+        assert data["suggested_content"] == add_data_rates_notice("Use https://example.com to reset", "en_fr")
+
+    def test_patch_sms_template_content_with_notice_is_accepted(
+        self, client, sample_service, create_api_key_with_manage_api_perm
+    ):
+        template = create_template(sample_service, template_type=SMS_TYPE)
+        content = add_data_rates_notice("Use https://example.com to reset", "en_fr")
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+
+        response = client.patch(
+            f"/v2/manage-template/{template.id}",
+            data=json.dumps({"content": content}),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 200
+        assert json.loads(response.get_data(as_text=True))["body"] == content
+
+    def test_patch_name_only_does_not_require_notice_for_existing_sms_link(
+        self, client, sample_service, create_api_key_with_manage_api_perm
+    ):
+        template = create_template(
+            sample_service,
+            template_type=SMS_TYPE,
+            content="Use https://example.com to reset",
+        )
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+
+        response = client.patch(
+            f"/v2/manage-template/{template.id}",
+            data=json.dumps({"name": "Updated name"}),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 200
+        assert json.loads(response.get_data(as_text=True))["name"] == "Updated name"
+
+    def test_patch_sms_template_with_link_can_skip_data_rates_notice(
+        self, client, sample_service, create_api_key_with_manage_api_perm
+    ):
+        template = create_template(sample_service, template_type=SMS_TYPE)
+        content = "Use https://example.com to reset"
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+
+        response = client.patch(
+            f"/v2/manage-template/{template.id}",
+            data=json.dumps({"content": content, "skip_data_rates_notice": True}),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 200
+        assert json.loads(response.get_data(as_text=True))["body"] == content
+
+    def test_patch_template_content_with_link_is_accepted_when_feature_flag_is_off(
+        self, client, notify_api, sample_service, create_api_key_with_manage_api_perm
+    ):
+        template = create_template(sample_service, template_type=SMS_TYPE)
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+
+        with set_config_values(notify_api, {"FF_DATA_RATES_NOTICE": False}):
+            response = client.patch(
+                f"/v2/manage-template/{template.id}",
+                data=json.dumps({"content": "Use https://example.com to reset"}),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+
+        assert response.status_code == 200

@@ -1,7 +1,10 @@
 import uuid
 from types import SimpleNamespace
 
+import pytest
 from flask import json
+from notifications_utils import SMS_CHAR_COUNT_LIMIT
+from notifications_utils.data_rates_notice import DATA_RATES_NOTICES, add_data_rates_notice
 from tests import create_authorization_header
 from tests.app.db import create_email_branding, create_organisation, create_template_folder
 from tests.conftest import set_config_values
@@ -415,3 +418,165 @@ class TestPostTemplateV2ManageTemplate:
         template_id = uuid.UUID(data["id"])
         mapping = db.session.query(template_folder_map).filter_by(template_id=template_id).first()
         assert mapping is None
+
+    def test_post_sms_template_with_link_requires_data_rates_notice(
+        self, client, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        content = "Use https://example.com to reset your password"
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "SMS link without notice",
+            "template_type": SMS_TYPE,
+            "content": content,
+            "template_category_id": str(sample_template_category.id),
+        }
+
+        response = client.post(
+            "/v2/manage-template",
+            data=json.dumps(payload),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 400
+        data = json.loads(response.get_data(as_text=True))
+        assert data["status_code"] == 400
+        assert data["errors"][0]["error"] == "DataRatesNoticeRequiredError"
+        assert data["suggested_content"] == add_data_rates_notice(content, "en_fr")
+        assert data["allowed_data_rates_notices"] == list(DATA_RATES_NOTICES.values())
+
+    def test_post_sms_template_with_link_variable_requires_data_rates_notice(
+        self, client, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "SMS link variable without notice",
+            "template_type": SMS_TYPE,
+            "content": "Reset your password: ((reset_link))",
+            "template_category_id": str(sample_template_category.id),
+        }
+
+        response = client.post(
+            "/v2/manage-template",
+            data=json.dumps(payload),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 400
+        data = json.loads(response.get_data(as_text=True))
+        assert data["errors"][0]["error"] == "DataRatesNoticeRequiredError"
+
+    @pytest.mark.parametrize("notice_key", DATA_RATES_NOTICES)
+    def test_post_sms_template_with_existing_data_rates_notice_is_accepted(
+        self,
+        client,
+        sample_template_category,
+        create_api_key_with_manage_api_perm,
+        notice_key,
+    ):
+        content = add_data_rates_notice("Reset your password: https://example.com", notice_key)
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": f"SMS template with {notice_key} notice",
+            "template_type": SMS_TYPE,
+            "content": content,
+            "template_category_id": str(sample_template_category.id),
+        }
+
+        response = client.post(
+            "/v2/manage-template",
+            data=json.dumps(payload),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 201
+        assert json.loads(response.get_data(as_text=True))["body"] == content
+
+    def test_post_sms_template_can_skip_data_rates_notice(
+        self, client, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        content = "Use https://example.com to reset your password"
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "SMS link with notice skipped",
+            "template_type": SMS_TYPE,
+            "content": content,
+            "skip_data_rates_notice": True,
+            "template_category_id": str(sample_template_category.id),
+        }
+
+        response = client.post(
+            "/v2/manage-template",
+            data=json.dumps(payload),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 201
+        data = json.loads(response.get_data(as_text=True))
+        assert data["body"] == content
+        assert "skip_data_rates_notice" not in data
+
+    def test_post_email_template_with_link_does_not_require_data_rates_notice(
+        self, client, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "Email with link",
+            "template_type": EMAIL_TYPE,
+            "subject": "Reset your password",
+            "content": "Use https://example.com to reset your password",
+            "template_category_id": str(sample_template_category.id),
+        }
+
+        response = client.post(
+            "/v2/manage-template",
+            data=json.dumps(payload),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 201
+
+    def test_post_sms_template_with_link_is_accepted_when_feature_flag_is_off(
+        self, client, notify_api, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "SMS link with flag off",
+            "template_type": SMS_TYPE,
+            "content": "Use https://example.com to reset your password",
+            "template_category_id": str(sample_template_category.id),
+        }
+
+        with set_config_values(notify_api, {"FF_DATA_RATES_NOTICE": False}):
+            response = client.post(
+                "/v2/manage-template",
+                data=json.dumps(payload),
+                headers=[("Content-Type", "application/json"), auth_header],
+            )
+
+        assert response.status_code == 201
+
+    def test_post_sms_template_over_limit_with_notice_mentions_four_parts(
+        self, client, sample_template_category, create_api_key_with_manage_api_perm
+    ):
+        content = add_data_rates_notice(
+            "https://example.com " + "a" * 550,
+            "en_fr",
+        )
+        auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
+        payload = {
+            "name": "SMS over limit with notice",
+            "template_type": SMS_TYPE,
+            "content": content,
+            "template_category_id": str(sample_template_category.id),
+        }
+
+        response = client.post(
+            "/v2/manage-template",
+            data=json.dumps(payload),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 400
+        message = json.loads(response.get_data(as_text=True))["errors"][0]["message"]
+        assert f"greater than the limit of {SMS_CHAR_COUNT_LIMIT}" in message
+        assert "over 4 parts with the data rates notice included" in message
