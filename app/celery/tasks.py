@@ -315,12 +315,8 @@ def _handoff_failed_notifications(
         except Exception:
             payload = signer_notification.verify(signed_notification)
             current_app.logger.exception(
-                "Batch saving: failed to hand off %s notification %s for retry (job=%s, row=%s, receipt=%s)",
-                notification_type,
-                payload.get("id"),
-                payload.get("job"),
-                payload.get("row_number"),
-                receipt,
+                f"Batch saving: failed to hand off {notification_type} notification {payload.get('id')} "
+                f"for retry (job={payload.get('job')}, row={payload.get('row_number')}, receipt={receipt})"
             )
             unsubmitted.append((signed_notification, service_id))
     return unsubmitted
@@ -356,16 +352,12 @@ def _record_terminal_batch_failure(
             )
     except Exception:
         current_app.logger.exception(
-            "Batch saving: could not record technical-failure for notification %s; manual investigation required",
-            notification_id,
+            f"Batch saving: could not record technical-failure for notification {notification_id}; "
+            "manual investigation required"
         )
     current_app.logger.error(
-        "%s Batch saving: notification %s exhausted %s retries (service=%s, type=%s)",
-        CeleryErrorCategory.UNKNOWN.value,
-        notification_id,
-        reason,
-        service_id,
-        notification_type,
+        f"{CeleryErrorCategory.UNKNOWN.value} Batch saving: notification {notification_id} "
+        f"exhausted {reason} retries (service={service_id}, type={notification_type})"
     )
 
 
@@ -381,10 +373,8 @@ def _finish_failed_handoffs(
         return
     if receipt:
         current_app.logger.warning(
-            "Batch saving: %s %s retry handoffs failed; keeping receipt %s for replay",
-            len(unsubmitted),
-            notification_type,
-            receipt,
+            f"Batch saving: {len(unsubmitted)} {notification_type} retry handoffs failed; "
+            f"keeping receipt {receipt} for replay"
         )
         return
     if task.request.retries < task.max_retries:

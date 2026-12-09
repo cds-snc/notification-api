@@ -493,8 +493,8 @@ class TestBatchSaving:
 
         retry.assert_not_called()
         assert [call.args[0][0] for call in deliver.call_args_list] == [good["id"]]
-        assert alert.call_args.args[1] == "CELERY_UNKNOWN_ERROR"
-        assert alert.call_args.args[2] == bad["id"]
+        assert "CELERY_UNKNOWN_ERROR" in alert.call_args.args[0]
+        assert bad["id"] in alert.call_args.args[0]
         rows = {str(item.id): item for item in Notification.query.all()}
         assert good["id"] in rows
         if template_available:
@@ -575,8 +575,8 @@ class TestBatchSaving:
 
         assert Notification.query.count() == 0
         assert "could not record technical-failure" in fallback_log.call_args.args[0]
-        assert alert_log.call_args.args[1] == "CELERY_UNKNOWN_ERROR"
-        assert alert_log.call_args.args[2] == notification["id"]
+        assert "CELERY_UNKNOWN_ERROR" in alert_log.call_args.args[0]
+        assert notification["id"] in alert_log.call_args.args[0]
 
     @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
     def test_delivery_queue_failure_does_not_acknowledge_redis_receipt(self, template_type, save_task, mocker):
