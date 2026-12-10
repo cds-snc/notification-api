@@ -978,6 +978,20 @@ paths:
                 summary: {{ t("Remove template from folder") }}
                 value:
                   parent_folder_id: null
+{% if enable_data_rates_notice %}
+              update_sms_content_with_data_rates_notice:
+                summary: {{ t("Update SMS content with a data rates notice") }}
+                value:
+                  content: |
+                    Reset at ((reset_link)).
+
+                    Data rates apply. Frais de données s'appliquent.
+              update_sms_content_skipping_data_rates_notice:
+                summary: {{ t("Update SMS content and skip a data rates notice") }}
+                value:
+                  content: "Reset at ((reset_link))."
+                  skip_data_rates_notice: true
+{% endif %}
       responses:
         '200':
           description: {{ t("Template updated successfully") }}
@@ -986,13 +1000,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/ManageTemplate'
         '400':
+{% if enable_data_rates_notice %}
+          description: {{ t("Bad request - validation, category, or data rates notice errors") }}
+{% else %}
           description: {{ t("Bad request - validation or category errors") }}
+{% endif %}
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: '#/components/schemas/ValidationErrorResponse'
                   - $ref: '#/components/schemas/ManageTemplateCategoryErrorResponse'
+{% if enable_data_rates_notice %}
+                  - $ref: '#/components/schemas/DataRatesNoticeRequiredErrorResponse'
+{% endif %}
               examples:
                 invalid_template_id:
                   summary: {{ t("Invalid template ID format") }}
@@ -1028,6 +1049,24 @@ paths:
                     template_categories:
                       - template_category_id: "12345678-1234-1234-1234-123456789012"
                         name: "{{ t("Updates") }}"
+{% if enable_data_rates_notice %}
+                data_rates_notice_required:
+                  summary: {{ t("Data rates notice required") }}
+                  value:
+                    status_code: 400
+                    errors:
+                      - error: "DataRatesNoticeRequiredError"
+                        message: "SMS templates that contain a link must end with a data rates notice. Add one of the allowed notices to the end of content, or set skip_data_rates_notice to true."
+                    suggested_content: |
+                      Reset at ((reset_link)).
+
+                      Data rates apply. Frais de données s'appliquent.
+                    allowed_data_rates_notices:
+                      - "Data rates apply. Frais de données s'appliquent."
+                      - "Frais de données s'appliquent. Data rates apply."
+                      - "Data rates apply."
+                      - "Frais de données s'appliquent."
+{% endif %}
         '401':
           description: {{ t("Unauthorized") }}
           content:
@@ -1167,6 +1206,26 @@ paths:
                   template_type: "sms"
                   content: "{{ t("Hello ((name)), your service update is ready.") }}"
                   template_category_id: "12345678-1234-1234-1234-123456789012"
+{% if enable_data_rates_notice %}
+              create_sms_template_with_data_rates_notice:
+                summary: {{ t("SMS template with a link and data rates notice") }}
+                value:
+                  name: "{{ t("Password reset") }}"
+                  template_type: "sms"
+                  content: |
+                    Hello ((name)), use ((reset_link)).
+
+                    Data rates apply. Frais de données s'appliquent.
+                  template_category_id: "12345678-1234-1234-1234-123456789012"
+              create_sms_template_skipping_data_rates_notice:
+                summary: {{ t("SMS template with a link and data rates notice skipped") }}
+                value:
+                  name: "{{ t("Password reset") }}"
+                  template_type: "sms"
+                  content: "Hello ((name)), use ((reset_link))."
+                  skip_data_rates_notice: true
+                  template_category_id: "12345678-1234-1234-1234-123456789012"
+{% endif %}
               create_email_template:
                 summary: {{ t("Create an email template") }}
                 value:
@@ -1184,13 +1243,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/ManageTemplate'
         '400':
+{% if enable_data_rates_notice %}
+          description: {{ t("Bad request - validation, category, content limits, or data rates notice") }}
+{% else %}
           description: {{ t("Bad request - validation, category, or content limits") }}
+{% endif %}
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: '#/components/schemas/ValidationErrorResponse'
                   - $ref: '#/components/schemas/ManageTemplateCategoryErrorResponse'
+{% if enable_data_rates_notice %}
+                  - $ref: '#/components/schemas/DataRatesNoticeRequiredErrorResponse'
+{% endif %}
               examples:
                 missing_required_field:
                   summary: {{ t("Required field missing") }}
@@ -1230,6 +1296,24 @@ paths:
                     template_categories:
                       - template_category_id: "12345678-1234-1234-1234-123456789012"
                         name: "{{ t("Updates") }}"
+{% if enable_data_rates_notice %}
+                data_rates_notice_required:
+                  summary: {{ t("Data rates notice required") }}
+                  value:
+                    status_code: 400
+                    errors:
+                      - error: "DataRatesNoticeRequiredError"
+                        message: "SMS templates that contain a link must end with a data rates notice. Add one of the allowed notices to the end of content, or set skip_data_rates_notice to true."
+                    suggested_content: |
+                      Hello ((name)), use ((reset_link)).
+
+                      Data rates apply. Frais de données s'appliquent.
+                    allowed_data_rates_notices:
+                      - "Data rates apply. Frais de données s'appliquent."
+                      - "Frais de données s'appliquent. Data rates apply."
+                      - "Data rates apply."
+                      - "Frais de données s'appliquent."
+{% endif %}
         '401':
           description: {{ t("Unauthorized") }}
           content:
@@ -2855,6 +2939,11 @@ components:
           type: string
         subject:
           type: string
+{% if enable_data_rates_notice %}
+        skip_data_rates_notice:
+          type: boolean
+          description: {{ t("Set to true to allow an SMS template containing a link to be saved without a data rates notice. This only applies when FF_DATA_RATES_NOTICE is enabled.") }}
+{% endif %}
         template_category_id:
           $ref: '#/components/schemas/UUID'
         parent_folder_id:
@@ -2875,6 +2964,11 @@ components:
           type: string
         subject:
           type: string
+{% if enable_data_rates_notice %}
+        skip_data_rates_notice:
+          type: boolean
+          description: {{ t("Set to true to allow an SMS template containing a link to be saved without a data rates notice. This only applies when FF_DATA_RATES_NOTICE is enabled.") }}
+{% endif %}
         template_category_id:
           $ref: '#/components/schemas/UUID'
         parent_folder_id:
@@ -2883,6 +2977,39 @@ components:
           nullable: true
       additionalProperties: false
 
+{% if enable_data_rates_notice %}
+    DataRatesNoticeRequiredErrorResponse:
+      type: object
+      properties:
+        status_code:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              error:
+                type: string
+                enum: [DataRatesNoticeRequiredError]
+              message:
+                type: string
+            required:
+              - error
+              - message
+        suggested_content:
+          type: string
+          description: {{ t("Template content with the default bilingual data rates notice appended") }}
+        allowed_data_rates_notices:
+          type: array
+          items:
+            type: string
+      required:
+        - status_code
+        - errors
+        - suggested_content
+        - allowed_data_rates_notices
+
+{% endif %}
     ManageTemplateCategoryErrorResponse:
       type: object
       properties:

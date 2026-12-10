@@ -876,6 +876,7 @@ class Staging(Production):
     AIRTABLE_CURRENT_NEWSLETTER_TEMPLATES_TABLE_NAME = os.getenv(
         "AIRTABLE_CURRENT_NEWSLETTER_TEMPLATES_TABLE_NAME", "STAGING - Current newsletter templates"
     )
+    FF_DATA_RATES_NOTICE = True
 
 
 class Scratch(Production):
