@@ -2815,8 +2815,8 @@ werkzeug = "3.1.6"
 [package.source]
 type = "git"
 url = "https://github.com/cds-snc/notifier-utils.git"
-reference = "data-rates-notice-utils"
-resolved_reference = "78399fb1e0ae460254e72e5eef973b86b8cc59b1"
+reference = "54.4.0"
+resolved_reference = "2a5112aeeca15b1f5666618dee90246ad9e6ec91"
 
 [[package]]
 name = "opentelemetry-api"
@@ -5104,4 +5104,4 @@ testing = ["coverage[toml]", "zope.event", "zope.testing"]
 [metadata]
 lock-version = "2.0"
 python-versions = "~3.12.7"
-content-hash = "4b85aae15b79405c5f907c74ff9ccbbeb074ff82e4ec9fd393579240b67e232b"
+content-hash = "8f14170baa991f0f3b1f4e34665d6b2008632ca01aa91dc8370b47a7a0e9b248"
