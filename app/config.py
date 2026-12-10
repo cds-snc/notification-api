@@ -178,10 +178,15 @@ class Config(object):
     # Feature flag to enable custom retry policies such as lowering retry period for certain priority lanes.
     FF_CELERY_CUSTOM_TASK_PARAMS = env.bool("FF_CELERY_CUSTOM_TASK_PARAMS", True)
     FF_CLOUDWATCH_METRICS_ENABLED = env.bool("FF_CLOUDWATCH_METRICS_ENABLED", False)
+    FF_ENABLE_INLINE_IMAGES = env.bool("FF_ENABLE_INLINE_IMAGES", False)
+    INLINE_IMAGE_SERVICE_IDS: List[str] = [
+        service_id.strip() for service_id in os.getenv("INLINE_IMAGE_SERVICE_IDS", "").split(",") if service_id.strip()
+    ]
     FF_PT_SERVICE_SKIP_FRESHDESK = env.bool("FF_PT_SERVICE_SKIP_FRESHDESK", False)
     # Enables the /v2/reports API endpoints. Off by default so the feature stays hidden in production until launch.
     FF_REPORT_API = env.bool("FF_REPORT_API", False)
     FF_SMS_RATELIMIT = env.bool("FF_SMS_RATELIMIT", False)
+    FF_TEMPLATE_EMAIL_BRANDING = env.bool("FF_TEMPLATE_EMAIL_BRANDING", False)
     # Always on. No longer read by this app, but notifications-utils (annual_limit client) still checks this key
     # (default False), so it must stay True until that library drops the check.
     FF_USE_BILLABLE_UNITS = True

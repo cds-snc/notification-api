@@ -1,4 +1,4 @@
-from app.models import TEMPLATE_PROCESS_TYPE, TEMPLATE_TYPES
+from app.models import EMAIL_FOOTER_TYPES, TEMPLATE_HEADER_TYPES, TEMPLATE_PROCESS_TYPE, TEMPLATE_TYPES
 from app.schema_validation.definitions import uuid
 
 post_create_template_schema = {
@@ -16,6 +16,9 @@ post_create_template_schema = {
         "created_by": uuid,
         "parent_folder_id": uuid,
         "postage": {"type": "string"},
+        "header_type": {"enum": TEMPLATE_HEADER_TYPES},
+        "header_email_branding_id": {"anyOf": [uuid, {"type": "null"}]},
+        "footer_type": {"enum": EMAIL_FOOTER_TYPES},
     },
     "if": {"properties": {"template_type": {"enum": ["email", "letter"]}}},
     "then": {"required": ["subject"]},

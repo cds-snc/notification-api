@@ -1,15 +1,15 @@
 """Add the 'fip' branding type, used for logos built with the admin's FIP signature generator.
 
-Revision ID: 0529_add_email_branding_fip
-Revises: 0528_sched_notifs_created_by
+Revision ID: 0530_add_email_branding_fip
+Revises: 0529_template_email_branding
 Create Date: 2026-12-04
 
 """
 
 from alembic import op
 
-revision = "0529_add_email_branding_fip"
-down_revision = "0528_sched_notifs_created_by"
+revision = "0530_add_email_branding_fip"
+down_revision = "0529_template_email_branding"
 
 
 def upgrade():

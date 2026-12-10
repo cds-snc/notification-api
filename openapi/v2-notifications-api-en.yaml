@@ -2653,6 +2653,7 @@ components:
         filename: "document.pdf"
         sending_method: "attach"
 
+
     Template:
       type: object
       properties:

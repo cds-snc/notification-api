@@ -48,6 +48,9 @@ def _create_template_history_row(template):
             "hidden": template.hidden,
             "text_direction_rtl": template.text_direction_rtl,
             "use_custom_unsubscribe_url": template.use_custom_unsubscribe_url,
+            "header_type": template.header_type,
+            "header_email_branding_id": template.header_email_branding_id,
+            "footer_type": template.footer_type,
         }
     )
 
@@ -212,8 +215,11 @@ def dao_get_template_by_id_and_service_id(template_id, service_id, version=None,
     return template_schema.dump(template) if use_dogpile else template
 
 
-def dao_get_template_by_id(template_id, version=None, use_cache=False) -> Union[Template, TemplateHistory]:
-    if use_cache:
+def dao_get_template_by_id(
+    template_id, version=None, use_cache=False, *, load_email_branding=False
+) -> Union[Template, TemplateHistory]:
+    """Optionally load branding in the template query; cached transient models cannot load relationships."""
+    if use_cache and not load_email_branding:
         # When loading a SQLAlchemy object from cache it is in the transient state.
         # We do not add it to the session. This would defeat the purpose of using the cache.
         # The reasoning being that if the object is added to the session it would be queried
@@ -228,8 +234,14 @@ def dao_get_template_by_id(template_id, version=None, use_cache=False) -> Union[
             else:
                 return Template.from_json(template_cache_decoded)
     if version is not None:
-        return TemplateHistory.query.filter_by(id=template_id, version=version).one()
-    return Template.query.filter_by(id=template_id).one()
+        query = TemplateHistory.query.filter_by(id=template_id, version=version)
+        model = TemplateHistory
+    else:
+        query = Template.query.filter_by(id=template_id)
+        model = Template
+    if load_email_branding:
+        query = query.options(joinedload(model.header_email_branding))
+    return query.one()
 
 
 def dao_get_all_templates_for_service(service_id, template_type=None):
