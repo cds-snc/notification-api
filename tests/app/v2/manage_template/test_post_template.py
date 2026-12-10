@@ -555,21 +555,35 @@ class TestPostTemplateV2ManageTemplate:
 
         assert response.status_code == 201
 
-    def test_post_sms_template_over_limit_with_notice_mentions_four_parts(
+    def test_post_sms_template_suggested_notice_over_four_parts_mentions_limit(
         self, client, sample_template_category, create_api_key_with_manage_api_perm
     ):
-        content = add_data_rates_notice(
-            "https://example.com " + "a" * 550,
-            "en_fr",
-        )
+        content = "https://example.com " + "a" * 550
+        assert len(content) <= SMS_CHAR_COUNT_LIMIT
         auth_header = create_authorization_header(api_key=create_api_key_with_manage_api_perm)
         payload = {
-            "name": "SMS over limit with notice",
+            "name": "SMS whose notice exceeds four parts",
             "template_type": SMS_TYPE,
             "content": content,
             "template_category_id": str(sample_template_category.id),
         }
 
+        response = client.post(
+            "/v2/manage-template",
+            data=json.dumps(payload),
+            headers=[("Content-Type", "application/json"), auth_header],
+        )
+
+        assert response.status_code == 400
+        response_data = json.loads(response.get_data(as_text=True))
+        assert response_data["errors"][0]["error"] == "DataRatesNoticeRequiredError"
+
+        suggested_content = response_data["suggested_content"]
+        assert suggested_content == add_data_rates_notice(content, "en_fr")
+        assert suggested_content.endswith("Data rates apply. Frais de données s'appliquent.")
+        assert len(suggested_content) > SMS_CHAR_COUNT_LIMIT
+
+        payload["content"] = suggested_content
         response = client.post(
             "/v2/manage-template",
             data=json.dumps(payload),

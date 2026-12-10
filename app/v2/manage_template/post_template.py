@@ -2,7 +2,6 @@ from flask import current_app, jsonify, request
 from jsonschema import ValidationError
 from notifications_utils import EMAIL_CHAR_COUNT_LIMIT, SMS_CHAR_COUNT_LIMIT, TEMPLATE_NAME_CHAR_COUNT_LIMIT
 from notifications_utils.data_rates_notice import (
-    DATA_RATES_NOTICE_DEFAULT,
     DATA_RATES_NOTICES,
     add_data_rates_notice,
     contains_link,
@@ -136,7 +135,7 @@ def _validate_data_rates_notice(template_type, content, skip_data_rates_notice=F
         jsonify(
             status_code=400,
             errors=[{"error": "DataRatesNoticeRequiredError", "message": message}],
-            suggested_content=add_data_rates_notice(body, DATA_RATES_NOTICE_DEFAULT),
+            suggested_content=add_data_rates_notice(body, "en_fr"),
             allowed_data_rates_notices=list(DATA_RATES_NOTICES.values()),
         ),
         400,
