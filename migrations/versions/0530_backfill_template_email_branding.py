@@ -5,6 +5,9 @@ Revises: 0529_template_email_branding
 
 Invalidate API template caches after this migration and before enabling the
 template-email-branding feature flag.
+
+Unbranded templates receive no header or footer, except the legacy
+canada.ca-fr branding, which retains its French header and wordmark.
 """
 
 from alembic import op
@@ -89,13 +92,19 @@ BEGIN
             SELECT
                 t.ctid AS row_id,
                 CASE
+                    WHEN eb.brand_type = 'no_branding'
+                      AND eb.name != 'canada.ca-fr' THEN 'none'
                     WHEN seb.email_branding_id IS NOT NULL THEN 'custom'
                     WHEN COALESCE(
                         s.default_branding_is_french, false
                     ) THEN 'gc_fr'
                     ELSE 'gc_en'
                 END AS header_type,
-                seb.email_branding_id AS header_email_branding_id,
+                CASE
+                    WHEN eb.brand_type = 'no_branding'
+                      AND eb.name != 'canada.ca-fr' THEN NULL
+                    ELSE seb.email_branding_id
+                END AS header_email_branding_id,
                 CASE
                     WHEN seb.email_branding_id IS NULL
                       OR eb.brand_type IN (
@@ -118,11 +127,13 @@ BEGIN
         )
         UPDATE templates t
         SET header_type = COALESCE(t.header_type, batch.header_type),
-            header_email_branding_id =
-                COALESCE(
+            header_email_branding_id = CASE
+                WHEN t.header_type IS NULL THEN COALESCE(
                     t.header_email_branding_id,
                     batch.header_email_branding_id
-                ),
+                )
+                ELSE t.header_email_branding_id
+            END,
             footer_type = COALESCE(t.footer_type, batch.footer_type)
         FROM batch
         WHERE t.ctid = batch.row_id
@@ -143,13 +154,19 @@ BEGIN
             SELECT
                 t.ctid AS row_id,
                 CASE
+                    WHEN eb.brand_type = 'no_branding'
+                      AND eb.name != 'canada.ca-fr' THEN 'none'
                     WHEN seb.email_branding_id IS NOT NULL THEN 'custom'
                     WHEN COALESCE(
                         s.default_branding_is_french, false
                     ) THEN 'gc_fr'
                     ELSE 'gc_en'
                 END AS header_type,
-                seb.email_branding_id AS header_email_branding_id,
+                CASE
+                    WHEN eb.brand_type = 'no_branding'
+                      AND eb.name != 'canada.ca-fr' THEN NULL
+                    ELSE seb.email_branding_id
+                END AS header_email_branding_id,
                 CASE
                     WHEN seb.email_branding_id IS NULL
                       OR eb.brand_type IN (
@@ -172,11 +189,13 @@ BEGIN
         )
         UPDATE templates_history t
         SET header_type = COALESCE(t.header_type, batch.header_type),
-            header_email_branding_id =
-                COALESCE(
+            header_email_branding_id = CASE
+                WHEN t.header_type IS NULL THEN COALESCE(
                     t.header_email_branding_id,
                     batch.header_email_branding_id
-                ),
+                )
+                ELSE t.header_email_branding_id
+            END,
             footer_type = COALESCE(t.footer_type, batch.footer_type)
         FROM batch
         WHERE t.ctid = batch.row_id
