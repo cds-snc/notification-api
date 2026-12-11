@@ -334,6 +334,15 @@ def get_notification_count_for_job(service_id, job_id):
 
 
 @statsd(namespace="dao")
+def get_notification_row_count_for_job(service_id, job_id):
+    return (
+        db.session.query(func.count(func.distinct(Notification.job_row_number)))
+        .filter(Notification.service_id == service_id, Notification.job_id == job_id)
+        .scalar()
+    )
+
+
+@statsd(namespace="dao")
 def get_notification_with_personalisation(service_id, notification_id, key_type):
     filter_dict = {"service_id": service_id, "id": notification_id}
     if key_type:
