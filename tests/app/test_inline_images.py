@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from jsonschema import ValidationError
+from notifications_utils.email_assets import embedded_asset_content_id
 
 from app import aws_ses_client
 from app.clients.email.aws_ses import AwsSesClientException
@@ -517,6 +518,24 @@ def test_delivery_embeds_multiple_images(delivery):
     html = related.get_payload(0).get_payload(decode=True).decode()
     assert 'src="cid:chart-123"' in html
     assert 'src="cid:chart-456"' in html
+
+
+def test_delivery_embeds_inline_and_branding_images_together(delivery, notify_api, monkeypatch, mocker):
+    monkeypatch.setitem(notify_api.config, "FF_EMBED_BRANDING_IMAGES", True)
+    monkeypatch.setitem(notify_api.config, "EMBED_BRANDING_IMAGES_DOMAINS", ["gc.ca"])
+    mocker.patch.object(send_to_providers, "get_html_email_options", return_value={"fip_banner_english": True})
+    delivery.notification.to = "recipient@servicecanada.gc.ca"
+    send_to_providers.send_email_to_provider(delivery.notification)
+    message = message_from_string(delivery.ses.send_raw_email.call_args.kwargs["RawMessage"]["Data"])
+    related = message.get_payload(1)
+    assert [part["Content-ID"] for part in related.get_payload()[1:]] == [
+        "<chart-123>",
+        f"<{embedded_asset_content_id('canada-logo.png')}>",
+        f"<{embedded_asset_content_id('gc-logo-en.png')}>",
+    ]
+    html = related.get_payload(0).get_payload(decode=True).decode()
+    assert 'src="cid:chart-123"' in html
+    assert f'src="cid:{embedded_asset_content_id("gc-logo-en.png")}"' in html
 
 
 def test_ses_rejects_duplicate_image_content_ids(notify_api, monkeypatch, mocker):
