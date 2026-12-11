@@ -131,6 +131,10 @@ def revoke_api_keys():
         )
         return jsonify(result="ok"), 200
 
+    if api_key.expiry_date is not None and api_key.expiry_date <= datetime.utcnow():
+        current_app.logger.info("API key {} for service {} is already revoked".format(api_key.id, api_key.service_id))
+        return jsonify(result="already_revoked"), 200
+
     # Step 2
     expire_api_key(api_key.service_id, api_key.id)
 
