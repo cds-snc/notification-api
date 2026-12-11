@@ -814,6 +814,7 @@ def _get_branding_html_email_options(branding):
         "fip_banner_english": branding.brand_type == BRANDING_BOTH_EN,
         "fip_banner_french": branding.brand_type == BRANDING_BOTH_FR,
         "logo_with_background_colour": branding.brand_type == BRANDING_ORG_BANNER_NEW,
+        "branding_type": branding.brand_type,
         "brand_colour": branding.colour,
         "brand_logo": logo_url,
         "brand_text": branding.text,

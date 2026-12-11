@@ -79,6 +79,9 @@ def test_get_email_branding_by_id(admin_request, notify_db, sample_user, notify_
         "name",
         "id",
         "text",
+        "text_fr",
+        "fip_symbol",
+        "fip_lang_order",
         "brand_type",
         "organisation_id",
         "alt_text_en",
@@ -155,6 +158,51 @@ def test_post_create_email_branding_with_fip_brand_type(admin_request, sample_us
     assert email_branding.brand_type == BRANDING_FIP
     assert response["data"]["brand_type"] == BRANDING_FIP
     assert response["data"]["logo"] == data["logo"]
+
+
+def test_post_create_email_branding_saves_fip_generator_fields(admin_request, sample_user, notify_db_session):
+    data = {
+        "name": "FIP email branding",
+        "logo": "/images/fip-logo.png",
+        "brand_type": BRANDING_FIP,
+        "text": "Financial Transactions and\nReports Analysis Centre",
+        "text_fr": "Centre d'analyse des opérations\net déclarations financières",
+        "fip_symbol": "arms",
+        "fip_lang_order": "fr",
+        "alt_text_en": "FIP logo",
+        "alt_text_fr": "Logo du GC",
+        "created_by_id": str(sample_user.id),
+    }
+
+    response = admin_request.post("email_branding.create_email_branding", _data=data, _expected_status=201)
+    email_branding = EmailBranding.query.filter_by(name=data["name"]).one()
+
+    for key in ("text", "text_fr", "fip_symbol", "fip_lang_order"):
+        assert getattr(email_branding, key) == data[key]
+        assert response["data"][key] == data[key]
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("fip_symbol", "maple-leaf"),
+        ("fip_lang_order", "de"),
+    ],
+)
+def test_post_create_email_branding_rejects_invalid_fip_generator_fields(
+    admin_request, sample_user, notify_db_session, field, value
+):
+    data = {
+        "name": "FIP email branding",
+        "alt_text_en": "FIP logo",
+        "alt_text_fr": "Logo du GC",
+        "created_by_id": str(sample_user.id),
+        field: value,
+    }
+
+    response = admin_request.post("email_branding.create_email_branding", _data=data, _expected_status=400)
+
+    assert response["errors"][0]["message"].startswith(f"{field} {value} is not one of")
 
 
 def test_post_create_email_branding_without_brand_type_defaults(admin_request, sample_user, notify_db_session):
@@ -324,6 +372,27 @@ def test_post_update_email_branding_with_fip_brand_type(admin_request, sample_us
     assert response["data"]["brand_type"] == BRANDING_FIP
     assert response["data"]["logo"] == "/images/fip-logo.png"
     assert EmailBranding.query.get(email_branding.id).brand_type == BRANDING_FIP
+
+
+def test_post_update_email_branding_saves_fip_generator_fields(admin_request, sample_user, notify_db_session):
+    email_branding = create_email_branding(name="FIP email branding", logo="/images/fip-logo.png")
+    data = {
+        "text": "Government\nof Canada",
+        "text_fr": "Gouvernement\ndu Canada",
+        "fip_symbol": "arms-center",
+        "fip_lang_order": "en",
+    }
+
+    admin_request.post(
+        "email_branding.update_email_branding",
+        _data={**data, "updated_by_id": str(sample_user.id)},
+        email_branding_id=email_branding.id,
+        _expected_status=200,
+    )
+
+    updated = EmailBranding.query.get(email_branding.id)
+    for key, value in data.items():
+        assert getattr(updated, key) == value
 
 
 @pytest.mark.parametrize(
