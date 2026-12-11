@@ -178,6 +178,15 @@ class Config(object):
     # Feature flag to enable custom retry policies such as lowering retry period for certain priority lanes.
     FF_CELERY_CUSTOM_TASK_PARAMS = env.bool("FF_CELERY_CUSTOM_TASK_PARAMS", True)
     FF_CLOUDWATCH_METRICS_ENABLED = env.bool("FF_CLOUDWATCH_METRICS_ENABLED", False)
+    # Some GC departments block images loaded from ASSET_DOMAIN. When enabled, the GC branding images
+    # (FIP signature and wordmark) are attached to the email as inline images instead of being linked,
+    # for recipients whose email domain is, or is a subdomain of, one of EMBED_BRANDING_IMAGES_DOMAINS.
+    FF_EMBED_BRANDING_IMAGES = env.bool("FF_EMBED_BRANDING_IMAGES", False)
+    EMBED_BRANDING_IMAGES_DOMAINS: List[str] = [
+        domain.strip().strip(".").lower()
+        for domain in os.getenv("EMBED_BRANDING_IMAGES_DOMAINS", "gc.ca,canada.ca").split(",")
+        if domain.strip().strip(".")
+    ]
     FF_ENABLE_INLINE_IMAGES = env.bool("FF_ENABLE_INLINE_IMAGES", False)
     INLINE_IMAGE_SERVICE_IDS: List[str] = [
         service_id.strip() for service_id in os.getenv("INLINE_IMAGE_SERVICE_IDS", "").split(",") if service_id.strip()

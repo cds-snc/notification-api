@@ -110,6 +110,12 @@ def create_app(application, config=None):
         if not getattr(HTMLEmailTemplate, "supports_inline_images", False):
             raise RuntimeError("FF_ENABLE_INLINE_IMAGES requires a notification-utils release with inline image support")
 
+    if application.config.get("FF_EMBED_BRANDING_IMAGES"):
+        from notifications_utils.template import HTMLEmailTemplate
+
+        if not getattr(HTMLEmailTemplate, "supports_embedded_email_assets", False):
+            raise RuntimeError("FF_EMBED_BRANDING_IMAGES requires a notification-utils release with embedded email asset support")
+
     def use_psycopg2(uri):
         if isinstance(uri, str) and uri.startswith("postgresql://"):
             return uri.replace("postgresql://", "postgresql+psycopg2://", 1)

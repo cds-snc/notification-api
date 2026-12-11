@@ -104,7 +104,7 @@ class AwsSesClient(EmailClient):
 
         try:
             if inline_images:
-                if not current_app.config["FF_ENABLE_INLINE_IMAGES"]:
+                if not (current_app.config["FF_ENABLE_INLINE_IMAGES"] or current_app.config["FF_EMBED_BRANDING_IMAGES"]):
                     raise ValueError("Inline images are not enabled")
                 if not html_body:
                     raise ValueError("Inline images require an HTML email body")
