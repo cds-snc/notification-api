@@ -1,7 +1,9 @@
+from datetime import datetime, timedelta
+
 import pytest
 from flask import url_for
 
-from app.dao.api_key_dao import get_api_key_by_secret, get_unsigned_secret
+from app.dao.api_key_dao import expire_api_key, get_api_key_by_secret, get_unsigned_secret
 from app.models import KEY_TYPE_NORMAL
 from tests import create_sre_authorization_header
 from tests.app.db import (
@@ -100,6 +102,63 @@ class TestApiKeyRevocation:
         assert api_key_1.compromised_key_info["source"] == "cds-tester"
         assert api_key_1.compromised_key_info["time_of_revocation"]
 
+        notify_users.assert_called_once()
+
+    @pytest.mark.parametrize("previously_revoked_by_sre", [True, False])
+    def test_revoke_api_keys_already_revoked_does_not_update_or_notify(
+        self, client, notify_db, notify_db_session, mocker, previously_revoked_by_sre
+    ):
+        notify_users = mocker.patch("app.api_key.rest.send_api_key_revocation_email")
+        service = create_service(service_name="Service 1")
+        api_key = create_api_key(service, key_type=KEY_TYPE_NORMAL, key_name="Key 1")
+        token = f"gcntfy-keyname-{service.id}-{get_unsigned_secret(api_key.id)}"
+        payload = {"token": token, "type": "cds-tester", "url": "https://example.com", "source": "cds-tester"}
+        headers = [create_sre_authorization_header()]
+
+        if previously_revoked_by_sre:
+            response = client.post(url_for("sre_tools.revoke_api_keys"), headers=headers, json=payload)
+            assert response.status_code == 201
+            notify_users.reset_mock()
+        else:
+            expire_api_key(service.id, api_key.id)
+
+        api_key = get_api_key_by_secret(token)
+        original_expiry_date = api_key.expiry_date
+        original_compromised_info = api_key.compromised_key_info
+        original_version = api_key.version
+        history = api_key.get_history_model()
+        original_history_count = history.query.filter_by(id=api_key.id).count()
+
+        response = client.post(url_for("sre_tools.revoke_api_keys"), headers=headers, json=payload)
+
+        api_key = get_api_key_by_secret(token)
+        assert response.status_code == 200
+        assert response.json == {"result": "already_revoked"}
+        assert api_key.expiry_date == original_expiry_date
+        assert api_key.compromised_key_info == original_compromised_info
+        assert api_key.version == original_version
+        assert history.query.filter_by(id=api_key.id).count() == original_history_count
+        notify_users.assert_not_called()
+
+    def test_revoke_api_key_with_future_expiry_revokes_and_notifies(self, client, notify_db, notify_db_session, mocker):
+        notify_users = mocker.patch("app.api_key.rest.send_api_key_revocation_email")
+        service = create_service(service_name="Service 1")
+        api_key = create_api_key(service, key_type=KEY_TYPE_NORMAL, key_name="Key 1")
+        token = f"gcntfy-keyname-{service.id}-{get_unsigned_secret(api_key.id)}"
+        future_expiry = datetime.utcnow() + timedelta(days=1)
+        api_key.expiry_date = future_expiry
+        notify_db.session.commit()
+
+        response = client.post(
+            url_for("sre_tools.revoke_api_keys"),
+            headers=[create_sre_authorization_header()],
+            json={"token": token, "type": "cds-tester", "url": "https://example.com", "source": "cds-tester"},
+        )
+
+        api_key = get_api_key_by_secret(token)
+        assert response.status_code == 201
+        assert api_key.expiry_date < future_expiry
+        assert api_key.compromised_key_info["type"] == "cds-tester"
         notify_users.assert_called_once()
 
     def test_revoke_api_keys_fails_with_no_auth(self, client, notify_db, notify_db_session, mocker):
