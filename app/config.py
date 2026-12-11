@@ -187,6 +187,7 @@ class Config(object):
     FF_REPORT_API = env.bool("FF_REPORT_API", False)
     FF_SMS_RATELIMIT = env.bool("FF_SMS_RATELIMIT", False)
     FF_TEMPLATE_EMAIL_BRANDING = env.bool("FF_TEMPLATE_EMAIL_BRANDING", False)
+    FF_DATA_RATES_NOTICE = env.bool("FF_DATA_RATES_NOTICE", False)
     # Always on. No longer read by this app, but notifications-utils (annual_limit client) still checks this key
     # (default False), so it must stay True until that library drops the check.
     FF_USE_BILLABLE_UNITS = True
@@ -835,6 +836,7 @@ class Test(Development):
     FAILED_LOGIN_LIMIT = 0
     GC_ORGANISATIONS_BUCKET_NAME = "test-gc-organisations"
     FF_REPORT_API = True
+    FF_DATA_RATES_NOTICE = True
 
 
 class Production(Config):
@@ -874,6 +876,7 @@ class Staging(Production):
     AIRTABLE_CURRENT_NEWSLETTER_TEMPLATES_TABLE_NAME = os.getenv(
         "AIRTABLE_CURRENT_NEWSLETTER_TEMPLATES_TABLE_NAME", "STAGING - Current newsletter templates"
     )
+    FF_DATA_RATES_NOTICE = True
 
 
 class Scratch(Production):

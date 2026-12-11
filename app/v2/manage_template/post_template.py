@@ -1,6 +1,12 @@
-from flask import jsonify, request
+from flask import current_app, jsonify, request
 from jsonschema import ValidationError
 from notifications_utils import EMAIL_CHAR_COUNT_LIMIT, SMS_CHAR_COUNT_LIMIT, TEMPLATE_NAME_CHAR_COUNT_LIMIT
+from notifications_utils.data_rates_notice import (
+    DATA_RATES_NOTICES,
+    add_data_rates_notice,
+    contains_link,
+    split_data_rates_notice,
+)
 from notifications_utils.template import HTMLEmailTemplate, SMSMessageTemplate
 from sqlalchemy.orm.exc import NoResultFound
 
@@ -39,6 +45,8 @@ def post_manage_template():
             )
         raise
 
+    skip_data_rates_notice = data.pop("skip_data_rates_notice", False)
+
     try:
         _validate_template_category_id(data["template_category_id"])
     except TemplateCategoryNotFoundError as e:
@@ -59,6 +67,14 @@ def post_manage_template():
     if not service_has_permission(template.template_type, authenticated_service.permissions):
         message = "Creating {} templates is not allowed".format(get_public_notify_type_text(template.template_type))
         raise ForbiddenError(message=message)
+
+    response = _validate_data_rates_notice(
+        template.template_type,
+        template.content,
+        skip_data_rates_notice,
+    )
+    if response is not None:
+        return response
 
     _raise_if_content_or_name_over_limit(template)
 
@@ -90,11 +106,40 @@ def _raise_if_content_or_name_over_limit(template):
     if _content_count_greater_than_limit(template.content, template.template_type):
         char_limit = SMS_CHAR_COUNT_LIMIT if template.template_type == SMS_TYPE else EMAIL_CHAR_COUNT_LIMIT
         message = "Content has a character count greater than the limit of {}".format(char_limit)
+        if (
+            current_app.config["FF_DATA_RATES_NOTICE"]
+            and template.template_type == SMS_TYPE
+            and split_data_rates_notice(template.content)[1] is not None
+        ):
+            message += " This is over 4 parts with the data rates notice included."
         raise BadRequestError(message=message)
 
     if _template_name_over_char_limit(template.name, template.content, template.template_type):
         message = "Template name must be less than {} characters".format(TEMPLATE_NAME_CHAR_COUNT_LIMIT)
         raise BadRequestError(message=message)
+
+
+def _validate_data_rates_notice(template_type, content, skip_data_rates_notice=False):
+    if not current_app.config["FF_DATA_RATES_NOTICE"] or template_type != SMS_TYPE:
+        return None
+
+    body, notice_key = split_data_rates_notice(content)
+    if not contains_link(body) or notice_key is not None or skip_data_rates_notice:
+        return None
+
+    message = (
+        "SMS templates that contain a link must end with a data rates notice. "
+        "Add one of the allowed notices to the end of content, or set skip_data_rates_notice to true."
+    )
+    return (
+        jsonify(
+            status_code=400,
+            errors=[{"error": "DataRatesNoticeRequiredError", "message": message}],
+            suggested_content=add_data_rates_notice(body, "en_fr"),
+            allowed_data_rates_notices=list(DATA_RATES_NOTICES.values()),
+        ),
+        400,
+    )
 
 
 def _content_count_greater_than_limit(content, template_type):
