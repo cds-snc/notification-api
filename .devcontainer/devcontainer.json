@@ -4,6 +4,13 @@
 	"service": "notify-api",
 	"workspaceFolder": "/workspace",
 	"shutdownAction": "stopCompose",
+	"forwardPorts": [6011],
+	"portsAttributes": {
+		"6011": {
+			"label": "notification-api",
+			"onAutoForward": "silent"
+		}
+	},
 	"mounts": [
 		"source=notification-api-aws-home-v2,target=/home/vscode/.aws,type=volume",
 		"source=${localEnv:HOME}/.aws/config,target=/home/vscode/.aws/config,type=bind,readonly",
