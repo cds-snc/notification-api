@@ -2,6 +2,7 @@ from flask import current_app, jsonify, request
 from jsonschema import ValidationError
 from notifications_utils import EMAIL_CHAR_COUNT_LIMIT, SMS_CHAR_COUNT_LIMIT, TEMPLATE_NAME_CHAR_COUNT_LIMIT
 from notifications_utils.data_rates_notice import (
+    DATA_RATES_NOTICE_SEPARATOR,
     DATA_RATES_NOTICES,
     add_data_rates_notice,
     contains_link,
@@ -128,15 +129,15 @@ def _validate_data_rates_notice(template_type, content, skip_data_rates_notice=F
         return None
 
     message = (
-        "SMS templates that contain a link must end with a data rates notice. "
-        "Add one of the allowed notices to the end of content, or set skip_data_rates_notice to true."
+        "SMS templates that contain a link must end with a blank line (\\n\\n) followed by a data rates notice. "
+        "Append one of the allowed notices to content, or set skip_data_rates_notice to true."
     )
     return (
         jsonify(
             status_code=400,
             errors=[{"error": "DataRatesNoticeRequiredError", "message": message}],
             suggested_content=add_data_rates_notice(body, "en_fr"),
-            allowed_data_rates_notices=list(DATA_RATES_NOTICES.values()),
+            allowed_data_rates_notices=[f"{DATA_RATES_NOTICE_SEPARATOR}{notice}" for notice in DATA_RATES_NOTICES.values()],
         ),
         400,
     )

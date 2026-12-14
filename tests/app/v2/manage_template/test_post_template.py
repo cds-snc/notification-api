@@ -4,7 +4,11 @@ from types import SimpleNamespace
 import pytest
 from flask import json
 from notifications_utils import SMS_CHAR_COUNT_LIMIT
-from notifications_utils.data_rates_notice import DATA_RATES_NOTICES, add_data_rates_notice
+from notifications_utils.data_rates_notice import (
+    DATA_RATES_NOTICE_SEPARATOR,
+    DATA_RATES_NOTICES,
+    add_data_rates_notice,
+)
 from tests import create_authorization_header
 from tests.app.db import create_email_branding, create_organisation, create_template_folder
 from tests.conftest import set_config_values
@@ -441,8 +445,11 @@ class TestPostTemplateV2ManageTemplate:
         data = json.loads(response.get_data(as_text=True))
         assert data["status_code"] == 400
         assert data["errors"][0]["error"] == "DataRatesNoticeRequiredError"
+        assert "\\n\\n" in data["errors"][0]["message"]
         assert data["suggested_content"] == add_data_rates_notice(content, "en_fr")
-        assert data["allowed_data_rates_notices"] == list(DATA_RATES_NOTICES.values())
+        assert data["allowed_data_rates_notices"] == [
+            f"{DATA_RATES_NOTICE_SEPARATOR}{notice}" for notice in DATA_RATES_NOTICES.values()
+        ]
 
     def test_post_sms_template_with_link_variable_requires_data_rates_notice(
         self, client, sample_template_category, create_api_key_with_manage_api_perm
