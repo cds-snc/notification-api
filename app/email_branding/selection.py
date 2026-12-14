@@ -11,7 +11,14 @@ from sqlalchemy.orm.exc import NoResultFound
 
 from app.dao.email_branding_dao import dao_get_email_branding_by_id
 from app.exceptions import InvalidRequest
-from app.models import EMAIL_FOOTER_TYPES, EMAIL_TYPE, SERVICE_HEADER_TYPES, TEMPLATE_HEADER_TYPES, Service
+from app.models import (
+    BRANDING_NO_BRANDING,
+    EMAIL_FOOTER_TYPES,
+    EMAIL_TYPE,
+    SERVICE_HEADER_TYPES,
+    TEMPLATE_HEADER_TYPES,
+    Service,
+)
 
 TEMPLATE_BRANDING_FIELDS = ("header_type", "header_email_branding_id", "footer_type")
 SERVICE_BRANDING_FIELDS = ("default_header_type", "default_header_email_branding_id")
@@ -29,6 +36,16 @@ def get_service_default_header(service: Service) -> tuple[str, UUID | None]:
     if service.default_header_type is not None:
         return service.default_header_type, service.default_header_email_branding_id
     return get_legacy_service_header(service)
+
+
+def _service_default_is_no_branding(header_type: str, branding_id: UUID | None) -> bool:
+    if header_type != "custom" or branding_id is None:
+        return False
+    try:
+        branding = dao_get_email_branding_by_id(branding_id)
+    except NoResultFound:
+        return False
+    return branding.brand_type == BRANDING_NO_BRANDING and branding.name != "canada.ca-fr"
 
 
 def _invalid(field, message):
@@ -83,10 +100,13 @@ def prepare_template_branding(data, service, template=None):
 
     if template is None:
         header_type, branding_id = get_service_default_header(service)
+        no_branding_default = ("header_type" not in data or "footer_type" not in data) and _service_default_is_no_branding(
+            header_type, branding_id
+        )
         if "header_type" not in data:
-            data["header_type"] = header_type
-            data.setdefault("header_email_branding_id", branding_id)
-        data.setdefault("footer_type", "wordmark")
+            data["header_type"] = "none" if no_branding_default else header_type
+            data.setdefault("header_email_branding_id", None if no_branding_default else branding_id)
+        data.setdefault("footer_type", "none" if no_branding_default else "wordmark")
         selections = {key: data.get(key) for key in TEMPLATE_BRANDING_FIELDS}
         unchanged = False
     else:
