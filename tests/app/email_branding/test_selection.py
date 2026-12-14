@@ -7,7 +7,7 @@ from app.email_branding.selection import (
     prepare_template_branding,
 )
 from app.errors import InvalidRequest
-from app.models import BRANDING_BOTH_EN, EMAIL_TYPE, SMS_TYPE
+from app.models import BRANDING_BOTH_EN, BRANDING_NO_BRANDING, EMAIL_TYPE, SMS_TYPE
 from tests.app.db import create_email_branding, create_organisation, create_service, create_template
 
 
@@ -56,6 +56,63 @@ class TestPrepareTemplateBranding:
 
         assert data["header_type"] == "custom"
         assert data["header_email_branding_id"] == branding_id
+
+    def test_create_defaults_to_no_header_and_footer_for_no_branding_service(self, sample_service):
+        branding = create_email_branding(name="no branding", logo=None, text=None)
+        branding.brand_type = BRANDING_NO_BRANDING
+        sample_service.default_header_type = "custom"
+        sample_service.default_header_email_branding_id = branding.id
+        data = {"template_type": EMAIL_TYPE}
+
+        prepare_template_branding(data, sample_service)
+
+        assert data["header_type"] == "none"
+        assert data["header_email_branding_id"] is None
+        assert data["footer_type"] == "none"
+
+    def test_create_defaults_to_no_header_and_footer_for_legacy_no_branding_service(self, sample_service):
+        branding = create_email_branding(name="legacy no branding", logo=None, text=None)
+        branding.brand_type = BRANDING_NO_BRANDING
+        sample_service.email_branding = branding
+        sample_service.default_header_type = None
+        data = {"template_type": EMAIL_TYPE}
+
+        prepare_template_branding(data, sample_service)
+
+        assert data["header_type"] == "none"
+        assert data["header_email_branding_id"] is None
+        assert data["footer_type"] == "none"
+
+    def test_create_preserves_explicit_footer_for_no_branding_service(self, sample_service):
+        branding = create_email_branding(name="no branding", logo=None, text=None)
+        branding.brand_type = BRANDING_NO_BRANDING
+        sample_service.default_header_type = "custom"
+        sample_service.default_header_email_branding_id = branding.id
+        data = {
+            "template_type": EMAIL_TYPE,
+            "header_type": "gc_en",
+            "header_email_branding_id": None,
+            "footer_type": "wordmark",
+        }
+
+        prepare_template_branding(data, sample_service)
+
+        assert data["header_type"] == "gc_en"
+        assert data["header_email_branding_id"] is None
+        assert data["footer_type"] == "wordmark"
+
+    def test_canada_fr_no_branding_record_keeps_legacy_defaults(self, sample_service):
+        branding = create_email_branding(name="canada.ca-fr", logo=None, text=None)
+        branding.brand_type = BRANDING_NO_BRANDING
+        sample_service.default_header_type = "custom"
+        sample_service.default_header_email_branding_id = branding.id
+        data = {"template_type": EMAIL_TYPE}
+
+        prepare_template_branding(data, sample_service)
+
+        assert data["header_type"] == "custom"
+        assert data["header_email_branding_id"] == branding.id
+        assert data["footer_type"] == "wordmark"
 
     def test_create_does_not_override_supplied_values(self, sample_service):
         data = {"template_type": EMAIL_TYPE, "header_type": "none", "footer_type": "none"}

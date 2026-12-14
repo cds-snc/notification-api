@@ -8,6 +8,8 @@ template-email-branding feature flag.
 
 Unbranded templates receive no header or footer, except the legacy
 canada.ca-fr branding, which retains its French header and wordmark.
+Templates created with the API's default no-branding header and wordmark footer
+are corrected as well.
 """
 
 from alembic import op
@@ -114,32 +116,58 @@ BEGIN
                       OR eb.name = 'canada.ca-fr'
                         THEN 'wordmark'
                     ELSE 'none'
-                END AS footer_type
+                END AS footer_type,
+                (
+                    t.header_type = 'custom'
+                    AND t.header_email_branding_id = seb.email_branding_id
+                    AND eb.brand_type = 'no_branding'
+                    AND eb.name != 'canada.ca-fr'
+                    AND t.footer_type = 'wordmark'
+                ) AS fix_no_branding_defaults
             FROM templates t
             JOIN services s ON s.id = t.service_id
             LEFT JOIN service_email_branding seb ON seb.service_id = s.id
             LEFT JOIN email_branding eb ON eb.id = seb.email_branding_id
             WHERE t.template_type = 'email'
-              AND (t.header_type IS NULL
-                   OR t.footer_type IS NULL)
+              AND (
+                  t.header_type IS NULL
+                  OR t.footer_type IS NULL
+                  OR (
+                      t.header_type = 'custom'
+                      AND t.header_email_branding_id = seb.email_branding_id
+                      AND eb.brand_type = 'no_branding'
+                      AND eb.name != 'canada.ca-fr'
+                      AND t.footer_type = 'wordmark'
+                  )
+              )
             ORDER BY t.id, t.version
             LIMIT 5000
         )
         UPDATE templates t
-        SET header_type = COALESCE(t.header_type, batch.header_type),
+        SET header_type = CASE
+                WHEN batch.fix_no_branding_defaults THEN 'none'
+                ELSE COALESCE(t.header_type, batch.header_type)
+            END,
             header_email_branding_id = CASE
+                WHEN batch.fix_no_branding_defaults THEN NULL
                 WHEN t.header_type IS NULL THEN COALESCE(
                     t.header_email_branding_id,
                     batch.header_email_branding_id
                 )
                 ELSE t.header_email_branding_id
             END,
-            footer_type = COALESCE(t.footer_type, batch.footer_type)
+            footer_type = CASE
+                WHEN batch.fix_no_branding_defaults THEN 'none'
+                ELSE COALESCE(t.footer_type, batch.footer_type)
+            END
         FROM batch
         WHERE t.ctid = batch.row_id
           AND t.template_type = 'email'
-          AND (t.header_type IS NULL
-               OR t.footer_type IS NULL);
+          AND (
+              t.header_type IS NULL
+              OR t.footer_type IS NULL
+              OR batch.fix_no_branding_defaults
+          );
 
         GET DIAGNOSTICS rows_updated = ROW_COUNT;
         total_updated := total_updated + rows_updated;
@@ -176,32 +204,58 @@ BEGIN
                       OR eb.name = 'canada.ca-fr'
                         THEN 'wordmark'
                     ELSE 'none'
-                END AS footer_type
+                END AS footer_type,
+                (
+                    t.header_type = 'custom'
+                    AND t.header_email_branding_id = seb.email_branding_id
+                    AND eb.brand_type = 'no_branding'
+                    AND eb.name != 'canada.ca-fr'
+                    AND t.footer_type = 'wordmark'
+                ) AS fix_no_branding_defaults
             FROM templates_history t
             JOIN services s ON s.id = t.service_id
             LEFT JOIN service_email_branding seb ON seb.service_id = s.id
             LEFT JOIN email_branding eb ON eb.id = seb.email_branding_id
             WHERE t.template_type = 'email'
-              AND (t.header_type IS NULL
-                   OR t.footer_type IS NULL)
+              AND (
+                  t.header_type IS NULL
+                  OR t.footer_type IS NULL
+                  OR (
+                      t.header_type = 'custom'
+                      AND t.header_email_branding_id = seb.email_branding_id
+                      AND eb.brand_type = 'no_branding'
+                      AND eb.name != 'canada.ca-fr'
+                      AND t.footer_type = 'wordmark'
+                  )
+              )
             ORDER BY t.id, t.version
             LIMIT 5000
         )
         UPDATE templates_history t
-        SET header_type = COALESCE(t.header_type, batch.header_type),
+        SET header_type = CASE
+                WHEN batch.fix_no_branding_defaults THEN 'none'
+                ELSE COALESCE(t.header_type, batch.header_type)
+            END,
             header_email_branding_id = CASE
+                WHEN batch.fix_no_branding_defaults THEN NULL
                 WHEN t.header_type IS NULL THEN COALESCE(
                     t.header_email_branding_id,
                     batch.header_email_branding_id
                 )
                 ELSE t.header_email_branding_id
             END,
-            footer_type = COALESCE(t.footer_type, batch.footer_type)
+            footer_type = CASE
+                WHEN batch.fix_no_branding_defaults THEN 'none'
+                ELSE COALESCE(t.footer_type, batch.footer_type)
+            END
         FROM batch
         WHERE t.ctid = batch.row_id
           AND t.template_type = 'email'
-          AND (t.header_type IS NULL
-               OR t.footer_type IS NULL);
+          AND (
+              t.header_type IS NULL
+              OR t.footer_type IS NULL
+              OR batch.fix_no_branding_defaults
+          );
 
         GET DIAGNOSTICS rows_updated = ROW_COUNT;
         total_updated := total_updated + rows_updated;
