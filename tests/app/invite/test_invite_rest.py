@@ -3,7 +3,7 @@ from unittest.mock import ANY
 
 import pytest
 
-from app.models import EMAIL_AUTH_TYPE, Notification
+from app.models import Notification
 from tests import create_authorization_header
 from tests.app.conftest import create_sample_invited_user
 
@@ -30,7 +30,6 @@ def test_create_invited_user(
         email_address=email_address,
         from_user=str(invite_from.id),
         permissions="send_messages,manage_service,manage_api_keys",
-        auth_type=EMAIL_AUTH_TYPE,
         folder_permissions=["folder_1", "folder_2", "folder_3"],
         **extra_args,
     )
@@ -46,7 +45,7 @@ def test_create_invited_user(
     assert json_resp["data"]["email_address"] == email_address
     assert json_resp["data"]["from_user"] == str(invite_from.id)
     assert json_resp["data"]["permissions"] == "send_messages,manage_service,manage_api_keys"
-    assert json_resp["data"]["auth_type"] == EMAIL_AUTH_TYPE
+    assert "auth_type" not in json_resp["data"]
     assert json_resp["data"]["id"]
     assert json_resp["data"]["folder_permissions"] == [
         "folder_1",
@@ -67,16 +66,17 @@ def test_create_invited_user(
     mocked.assert_called_once_with([(str(notification.id))], queue="notify-internal-tasks", MessageGroupId=ANY)
 
 
-def test_create_invited_user_without_auth_type(admin_request, sample_service, mocker, invitation_email_template):
+def test_create_invited_user_ignores_auth_type(admin_request, sample_service, mocker, invitation_email_template):
+    # admin versions released before auth_type was removed from invites still send it
     mocker.patch("app.celery.provider_tasks.deliver_email.apply_async")
-    email_address = "invited_user@service.gov.uk"
     invite_from = sample_service.users[0]
 
     data = {
         "service": str(sample_service.id),
-        "email_address": email_address,
+        "email_address": "invited_user@service.gov.uk",
         "from_user": str(invite_from.id),
         "permissions": "send_messages,manage_service,manage_api_keys",
+        "auth_type": "sms_auth",
         "folder_permissions": [],
     }
 
@@ -87,7 +87,7 @@ def test_create_invited_user_without_auth_type(admin_request, sample_service, mo
         _expected_status=201,
     )
 
-    assert json_resp["data"]["auth_type"] == EMAIL_AUTH_TYPE
+    assert "auth_type" not in json_resp["data"]
 
 
 def test_create_invited_user_invalid_email(client, sample_service, mocker, fake_uuid):
@@ -140,7 +140,7 @@ def test_get_all_invited_users_by_service(client, notify_db, notify_db_session, 
     for invite in json_resp["data"]:
         assert invite["service"] == str(sample_service.id)
         assert invite["from_user"] == str(invite_from.id)
-        assert invite["auth_type"] == EMAIL_AUTH_TYPE
+        assert "auth_type" not in invite
         assert invite["id"]
 
 

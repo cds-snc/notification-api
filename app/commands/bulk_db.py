@@ -154,14 +154,8 @@ def insert_inbound_numbers_from_file(file_name):
     help="The id of the service that the invite is for",
 )
 @click.option("-u", "--user_id", required=True, help="The id of the user that the invite is from")
-@click.option(
-    "-a",
-    "--auth_type",
-    required=False,
-    help="The authentication type for the user, sms_auth or email_auth. Defaults to sms_auth if not provided",
-)
 @click.option("-p", "--permissions", required=True, help="Comma separated list of permissions.")
-def bulk_invite_user_to_service(file_name, service_id, user_id, auth_type, permissions):
+def bulk_invite_user_to_service(file_name, service_id, user_id, permissions):
     #  permissions
     #  manage_users | manage_templates | manage_settings
     #  send messages ==> send_texts | send_emails | send_letters
@@ -178,7 +172,6 @@ def bulk_invite_user_to_service(file_name, service_id, user_id, auth_type, permi
             "email_address": email_address.strip(),
             "from_user": user_id,
             "permissions": permissions,
-            "auth_type": auth_type,
             "invite_link_host": current_app.config["ADMIN_BASE_URL"],
         }
         with current_app.test_request_context(

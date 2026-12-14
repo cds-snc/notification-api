@@ -710,7 +710,6 @@ class NotificationWithPersonalisationSchema(NotificationWithTemplateSchema):
 
 
 class InvitedUserSchema(BaseSchema):
-    auth_type = field_for(models.InvitedUser, "auth_type")
     created_at = FlexibleDateTime()
 
     class Meta(BaseSchema.Meta):

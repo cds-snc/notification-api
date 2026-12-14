@@ -2422,13 +2422,6 @@ class InvitedUser(BaseModel):
         default=INVITE_PENDING,
     )
     permissions = db.Column(db.String, nullable=False)
-    auth_type = db.Column(
-        db.String,
-        db.ForeignKey("auth_type.name"),
-        index=True,
-        nullable=False,
-        default=EMAIL_AUTH_TYPE,
-    )
     folder_permissions = db.Column(JSONB(none_as_null=True), nullable=False, default=list)
 
     # would like to have used properties for this but haven't found a way to make them
