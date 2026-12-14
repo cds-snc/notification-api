@@ -5,8 +5,8 @@ from flask import Blueprint, current_app, jsonify, request
 
 from app import DATETIME_FORMAT
 from app.dao.api_key_dao import (
-    expire_api_key,
     get_api_key_by_secret,
+    revoke_api_key_if_active,
     update_compromised_api_key_info,
 )
 from app.dao.fact_notification_status_dao import (
@@ -131,12 +131,10 @@ def revoke_api_keys():
         )
         return jsonify(result="ok"), 200
 
-    if api_key.expiry_date is not None and api_key.expiry_date <= datetime.utcnow():
+    # Step 2
+    if not revoke_api_key_if_active(api_key.service_id, api_key.id):
         current_app.logger.info("API key {} for service {} is already revoked".format(api_key.id, api_key.service_id))
         return jsonify(result="already_revoked"), 200
-
-    # Step 2
-    expire_api_key(api_key.service_id, api_key.id)
 
     current_app.logger.info("Expired api key {} for service {}".format(api_key.id, api_key.service_id))
 

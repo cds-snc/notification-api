@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from flask import url_for
@@ -139,6 +140,35 @@ class TestApiKeyRevocation:
         assert api_key.version == original_version
         assert history.query.filter_by(id=api_key.id).count() == original_history_count
         notify_users.assert_not_called()
+
+    def test_revoke_api_keys_with_stale_reader_only_revokes_once(self, client, notify_db, notify_db_session, mocker):
+        notify_users = mocker.patch("app.api_key.rest.send_api_key_revocation_email")
+        service = create_service(service_name="Service 1")
+        api_key = create_api_key(service, key_type=KEY_TYPE_NORMAL, key_name="Key 1")
+        token = f"gcntfy-keyname-{service.id}-{get_unsigned_secret(api_key.id)}"
+        payload = {"token": token, "type": "cds-tester", "url": "https://example.com", "source": "cds-tester"}
+        headers = [create_sre_authorization_header()]
+        stale_key = SimpleNamespace(id=api_key.id, service_id=service.id, name=api_key.name, expiry_date=None)
+        mocker.patch("app.api_key.rest.get_api_key_by_secret", return_value=stale_key)
+
+        first = client.post(url_for("sre_tools.revoke_api_keys"), headers=headers, json=payload)
+        revoked_key = notify_db.session.get(type(api_key), api_key.id)
+        first_expiry = revoked_key.expiry_date
+        first_version = revoked_key.version
+        history = api_key.get_history_model()
+        first_history_count = history.query.filter_by(id=api_key.id).count()
+        assert [row.version for row in history.query.filter_by(id=api_key.id).order_by(history.version)] == [2, 3]
+
+        second = client.post(url_for("sre_tools.revoke_api_keys"), headers=headers, json=payload)
+        notify_db.session.refresh(revoked_key)
+
+        assert first.status_code == 201
+        assert second.status_code == 200
+        assert second.json == {"result": "already_revoked"}
+        assert revoked_key.expiry_date == first_expiry
+        assert revoked_key.version == first_version
+        assert history.query.filter_by(id=api_key.id).count() == first_history_count
+        notify_users.assert_called_once()
 
     def test_revoke_api_key_with_future_expiry_revokes_and_notifies(self, client, notify_db, notify_db_session, mocker):
         notify_users = mocker.patch("app.api_key.rest.send_api_key_revocation_email")
