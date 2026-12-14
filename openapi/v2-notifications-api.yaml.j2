@@ -982,7 +982,7 @@ paths:
               update_sms_content_with_data_rates_notice:
                 summary: {{ t("Update SMS content with a data rates notice") }}
                 value:
-                  content: |
+                  content: |-
                     Reset at ((reset_link)).
 
                     Data rates apply. Frais de données s'appliquent.
@@ -1057,7 +1057,7 @@ paths:
                     errors:
                       - error: "DataRatesNoticeRequiredError"
                         message: "SMS templates that contain a link must end with a data rates notice. Add one of the allowed notices to the end of content, or set skip_data_rates_notice to true."
-                    suggested_content: |
+                    suggested_content: |-
                       Reset at ((reset_link)).
 
                       Data rates apply. Frais de données s'appliquent.
@@ -1212,7 +1212,7 @@ paths:
                 value:
                   name: "{{ t("Password reset") }}"
                   template_type: "sms"
-                  content: |
+                  content: |-
                     Hello ((name)), use ((reset_link)).
 
                     Data rates apply. Frais de données s'appliquent.
@@ -1304,7 +1304,7 @@ paths:
                     errors:
                       - error: "DataRatesNoticeRequiredError"
                         message: "SMS templates that contain a link must end with a data rates notice. Add one of the allowed notices to the end of content, or set skip_data_rates_notice to true."
-                    suggested_content: |
+                    suggested_content: |-
                       Hello ((name)), use ((reset_link)).
 
                       Data rates apply. Frais de données s'appliquent.

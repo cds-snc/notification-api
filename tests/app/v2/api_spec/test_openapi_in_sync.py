@@ -75,6 +75,8 @@ def test_data_rates_notice_documentation_requires_feature_flag(lang, flag, monke
         examples = response["content"]["application/json"]["examples"]
         assert ("#/components/schemas/DataRatesNoticeRequiredErrorResponse" in error_refs) is enabled
         assert ("data_rates_notice_required" in examples) is enabled
+        if enabled:
+            assert not examples["data_rates_notice_required"]["value"]["suggested_content"].endswith("\n")
 
     if not enabled:
         assert "DataRatesNoticeRequiredError" not in rendered

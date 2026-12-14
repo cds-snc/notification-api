@@ -1,4 +1,3 @@
-import yaml  # type: ignore
 from flask import Blueprint, Flask, Response, current_app
 from openapi.renderer import render as render_openapi_spec
 
@@ -11,11 +10,9 @@ def initialize_openapi_specs(app: Flask) -> None:
         "enable_inline_images": app.config["FF_ENABLE_INLINE_IMAGES"],
         "enable_data_rates_notice": app.config["FF_DATA_RATES_NOTICE"],
     }
-    english_spec = render_openapi_spec("en", **render_options)
-    french_spec = render_openapi_spec("fr", **render_options)
     app.extensions[_OPENAPI_SPECS_EXTENSION_KEY] = {
-        "en": yaml.dump(yaml.safe_load(english_spec), default_flow_style=False),
-        "fr": french_spec,
+        "en": render_openapi_spec("en", **render_options),
+        "fr": render_openapi_spec("fr", **render_options),
     }
 
 

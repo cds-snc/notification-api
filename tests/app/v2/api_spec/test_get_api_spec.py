@@ -53,6 +53,7 @@ def test_get_api_spec_reflects_data_rates_notice_config(path, enable_data_rates_
     assert response.status_code == 200
     assert (b"skip_data_rates_notice" in response.data) is enable_data_rates_notice
     assert (b"DataRatesNoticeRequiredError" in response.data) is enable_data_rates_notice
+    assert ("Frais de données s'appliquent.".encode("utf-8") in response.data) is enable_data_rates_notice
 
 
 def test_openapi_specs_are_rendered_at_startup_only(monkeypatch):
