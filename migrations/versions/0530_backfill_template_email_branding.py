@@ -59,7 +59,9 @@ BEGIN
         SELECT
             (SELECT COUNT(*) FROM batch),
             COUNT(*),
-            (SELECT MAX(id) FROM batch)
+            (SELECT id FROM batch
+             ORDER BY id DESC
+             LIMIT 1)
         INTO rows_selected, rows_updated, last_id
         FROM updated;
 
@@ -208,7 +210,9 @@ BEGIN
         SELECT
             (SELECT COUNT(*) FROM batch),
             COUNT(*),
-            (SELECT MAX(id) FROM batch)
+            (SELECT id FROM batch
+             ORDER BY id DESC
+             LIMIT 1)
         INTO rows_selected, rows_updated, last_id
         FROM updated;
 
