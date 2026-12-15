@@ -2,12 +2,6 @@ from datetime import datetime
 from unittest.mock import ANY
 
 import pytest
-from app.callbacks import CallbackHTTPError
-from app.celery.service_callback_tasks import (
-    _calculate_callback_retry_countdown,
-    send_complaint_to_service,
-    send_delivery_status_to_service,
-)
 from freezegun import freeze_time
 from notifications_utils.safe_https import HTTPSPolicyError, HTTPSResponse
 from tests.app.db import (
@@ -21,6 +15,12 @@ from tests.app.db import (
 from tests.conftest import set_config_values
 
 from app import DATETIME_FORMAT, db, signer_complaint, signer_delivery_status
+from app.callbacks import CallbackHTTPError
+from app.celery.service_callback_tasks import (
+    _calculate_callback_retry_countdown,
+    send_complaint_to_service,
+    send_delivery_status_to_service,
+)
 
 
 def _callback_response(status_code=200):

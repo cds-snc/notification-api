@@ -1,7 +1,6 @@
 import json
 
 import pytest
-from app.callbacks import CallbackHTTPError, callback_origin, post_callback
 from notifications_utils.safe_https import (
     HTTPSPolicyError,
     HTTPSResponse,
@@ -9,6 +8,8 @@ from notifications_utils.safe_https import (
     ResolvedAddress,
     SafeHTTPSClient,
 )
+
+from app.callbacks import CallbackHTTPError, callback_origin, post_callback
 
 
 class Resolver:

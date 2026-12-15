@@ -1,10 +1,10 @@
 import uuid
 
 import pytest
-from app.models import ServiceCallbackApi, ServiceInboundApi
 from notifications_utils.safe_https import HTTPSPolicyError, HTTPSTransportError, ResolvedAddress
 from notifications_utils.safe_https import validate as real_validate
 
+from app.models import ServiceCallbackApi, ServiceInboundApi
 from tests.app.db import create_service_callback_api, create_service_inbound_api
 
 
@@ -405,15 +405,23 @@ def test_callback_update_rejects_policy_violation_without_changing_record(
     assert callback.url == "https://callback.example/original"
 
 
-def test_callback_schema_rejection_uses_callback_policy_error_contract(
-    admin_request, sample_service, mock_callback_url_validation
+@pytest.mark.parametrize("url", ["not a url", "https not a url", "http://valid.com"])
+@pytest.mark.parametrize(
+    "endpoint,model",
+    [
+        ("service_callback.create_service_inbound_api", ServiceInboundApi),
+        ("service_callback.create_service_callback_api", ServiceCallbackApi),
+    ],
+)
+def test_invalid_callback_url_uses_policy_error_contract(
+    admin_request, sample_service, mock_callback_url_validation, url, endpoint, model
 ):
     mock_callback_url_validation.side_effect = real_validate
     response = admin_request.post(
-        "service_callback.create_service_callback_api",
+        endpoint,
         service_id=sample_service.id,
         _data={
-            "url": "http://callback.example/hook",
+            "url": url,
             "bearer_token": "some-unique-string",
             "updated_by_id": str(sample_service.users[0].id),
         },
@@ -422,7 +430,7 @@ def test_callback_schema_rejection_uses_callback_policy_error_contract(
 
     assert response["message"]["code"] == "callback_url_not_allowed"
     assert response["message"]["url"]
-    assert ServiceCallbackApi.query.filter_by(service_id=sample_service.id).count() == 0
+    assert model.query.filter_by(service_id=sample_service.id).count() == 0
 
 
 @pytest.mark.parametrize("error_code", ["dns_resolution_failed", "dns_no_addresses"])
