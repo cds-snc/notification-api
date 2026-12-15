@@ -2567,6 +2567,17 @@ class Rate(BaseModel):
         return the_string
 
 
+class InternationalSmsRate(BaseModel):
+    __tablename__ = "international_sms_rates"
+    __table_args__ = (UniqueConstraint("prefix", "valid_from", name="uix_international_sms_rates_prefix_valid_from"),)
+
+    id = db.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    prefix = db.Column(db.String, nullable=False)
+    multiplier = db.Column(db.Integer, nullable=False)
+    valid_from = db.Column(db.DateTime, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.datetime.utcnow)
+
+
 class InboundSms(BaseModel):
     __tablename__ = "inbound_sms"
 

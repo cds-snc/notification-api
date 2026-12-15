@@ -1,0 +1,228 @@
+prefix,multiplier,iso_codes,countries
+1,1,CA PR UM US,Canada; Puerto Rico; United States; United States Minor Outlying Islands
+7,27,KZ RU,Kazakhstan; Russia
+20,21,EG,Egypt
+27,7,ZA,South Africa
+30,6,GR,Greece
+31,8,NL,Netherlands
+32,7,BE,Belgium
+33,5,FR,France
+34,5,ES,Spain
+36,8,HU,Hungary
+39,6,IT,Italy
+40,6,RO,Romania
+41,4,CH,Switzerland
+43,7,AT,Austria
+44,6,GB GG IM JE,Guernsey; Isle of Man; Jersey; United Kingdom
+45,5,DK,Denmark
+46,5,SE,Sweden
+47,10,BV NO SJ,Bouvet Island; Norway; Svalbard and Jan Mayen
+48,3,PL,Poland
+49,8,DE,Germany
+51,10,PE,Peru
+52,7,MX,Mexico
+54,7,AR,Argentina
+55,2,BR,Brazil
+56,4,CL,Chile
+57,4,CO,Colombia
+58,8,VE,Venezuela
+60,17,MY,Malaysia
+61,10,AU CC CX,Australia; Christmas Island; Cocos Islands
+62,29,ID,Indonesia
+63,14,PH,Philippines
+64,7,NZ,New Zealand
+65,3,SG,Singapore
+66,1,TH,Thailand
+81,5,JP,Japan
+82,2,KR,South Korea
+84,10,VN,Vietnam
+86,3,CN,China
+90,2,TR,Turkey
+91,5,IN,India
+92,31,PK,Pakistan
+93,25,AF,Afghanistan
+94,27,LK,Sri Lanka
+95,23,MM,Myanmar
+211,16,SS,South Sudan
+212,14,EH MA,Morocco; Western Sahara
+213,17,DZ,Algeria
+216,27,TN,Tunisia
+218,22,LY,Libya
+220,6,GM,Gambia
+221,25,SN,Senegal
+222,14,MR,Mauritania
+223,19,ML,Mali
+224,10,GN,Guinea
+225,24,CI,Ivory Coast
+226,14,BF,Burkina Faso
+227,20,NE,Niger
+228,25,TG,Togo
+229,15,BJ,Benin
+230,11,MU,Mauritius
+231,15,LR,Liberia
+232,21,SL,Sierra Leone
+233,24,GH,Ghana
+234,16,NG,Nigeria
+235,19,TD,Chad
+236,27,CF,Central African Republic
+237,13,CM,Cameroon
+238,10,CV,Cape Verde
+239,7,ST,Sao Tome and Principe
+240,9,GQ,Equatorial Guinea
+241,15,GA,Gabon
+242,7,CG,Republic of the Congo
+243,15,CD,Democratic Republic of the Congo
+244,6,AO,Angola
+245,14,GW,Guinea-Bissau
+246,13,IO,British Indian Ocean Territory
+247,13,AC,Ascension Island
+248,3,SC,Seychelles
+250,12,RW,Rwanda
+251,23,ET,Ethiopia
+252,17,SO,Somalia
+253,8,DJ,Djibouti
+254,12,KE,Kenya
+255,27,TZ,Tanzania
+256,14,UG,Uganda
+257,29,BI,Burundi
+258,20,MZ,Mozambique
+260,25,ZM,Zambia
+261,33,MG,Madagascar
+262,14,RE TF YT,French Southern Territories; Mayotte; Reunion
+263,17,ZW,Zimbabwe
+264,6,NA,Namibia
+265,22,MW,Malawi
+266,25,LS,Lesotho
+267,3,BW,Botswana
+268,6,SZ,Swaziland
+269,27,KM,Comoros
+290,20,SH,Saint Helena
+291,8,ER,Eritrea
+297,9,AW,Aruba
+298,3,FO,Faroe Islands
+299,2,GL,Greenland
+350,6,GI,Gibraltar
+351,3,PT,Portugal
+352,6,LU,Luxembourg
+353,7,IE,Ireland
+354,7,IS,Iceland
+355,6,AL,Albania
+356,5,MT,Malta
+357,2,CY,Cyprus
+358,9,AX FI,Aland Islands; Finland
+359,10,BG,Bulgaria
+370,3,LT,Lithuania
+371,5,LV,Latvia
+372,6,EE,Estonia
+373,5,MD,Moldova
+374,13,AM,Armenia
+375,16,BY,Belarus
+376,8,AD,Andorra
+377,9,MC,Monaco
+378,7,SM,San Marino
+379,2,VA,Vatican
+380,11,UA,Ukraine
+381,23,RS,Serbia
+382,8,ME,Montenegro
+383,15,XK,Kosovo
+385,6,HR,Croatia
+386,10,SI,Slovenia
+387,5,BA,Bosnia and Herzegovina
+389,2,MK,Macedonia
+420,5,CZ,Czech Republic
+421,6,SK,Slovakia
+423,2,LI,Liechtenstein
+500,10,FK GS,Falkland Islands; South Georgia and the South Sandwich Islands
+501,18,BZ,Belize
+502,15,GT,Guatemala
+503,9,SV,El Salvador
+504,16,HN,Honduras
+505,8,NI,Nicaragua
+506,4,CR,Costa Rica
+507,10,PA,Panama
+508,11,PM,Saint Pierre and Miquelon
+509,18,HT,Haiti
+590,11,BL GP MF,Guadeloupe; Saint Barthelemy; Saint Martin
+591,12,BO,Bolivia
+592,13,GY,Guyana
+593,21,EC,Ecuador
+594,12,GF,French Guiana
+595,6,PY,Paraguay
+596,8,MQ,Martinique
+597,13,SR,Suriname
+598,5,UY,Uruguay
+599,9,BQ CW,"Bonaire, Sint Eustatius and Saba; Curacao"
+670,14,TL,Timor-Leste
+672,10,AQ HM NF,Antarctica; Heard Island and McDonald Islands; Norfolk Island
+673,1,BN,Brunei
+674,13,NR,Nauru
+675,20,PG,Papua New Guinea
+676,9,TO,Tonga
+677,3,SB,Solomon Islands
+678,9,VU,Vanuatu
+679,14,FJ,Fiji
+680,5,PW,Palau
+681,14,WF,Wallis and Futuna
+682,8,CK,Cook Islands
+683,13,NU,Niue
+685,11,WS,Samoa
+686,11,KI,Kiribati
+687,11,NC,New Caledonia
+688,4,TV,Tuvalu
+689,9,PF,French Polynesia
+690,9,TK,Tokelau
+691,10,FM,Micronesia
+692,10,MH,Marshall Islands
+852,6,HK,Hong Kong
+853,4,MO,Macau
+855,25,KH,Cambodia
+856,15,LA,Laos
+870,10,PN,Pitcairn
+880,21,BD,Bangladesh
+886,6,TW,Taiwan
+960,22,MV,Maldives
+961,24,LB,Lebanon
+962,21,JO,Jordan
+964,21,IQ,Iraq
+965,10,KW,Kuwait
+966,13,SA,Saudi Arabia
+967,16,YE,Yemen
+968,10,OM,Oman
+970,22,PS,Palestine
+971,8,AE,United Arab Emirates
+972,15,IL,Israel
+973,3,BH,Bahrain
+974,15,QA,Qatar
+975,26,BT,Bhutan
+976,19,MN,Mongolia
+977,16,NP,Nepal
+992,30,TJ,Tajikistan
+993,21,TM,Turkmenistan
+994,25,AZ,Azerbaijan
+995,12,GE,Georgia
+996,21,KG,Kyrgyzstan
+998,30,UZ,Uzbekistan
+1242,5,BS,Bahamas
+1246,15,BB,Barbados
+1264,4,AI,Anguilla
+1268,9,AG,Antigua and Barbuda
+1284,12,VG,British Virgin Islands
+1340,2,VI,U.S. Virgin Islands
+1345,12,KY,Cayman Islands
+1441,15,BM,Bermuda
+1473,15,GD,Grenada
+1649,12,TC,Turks and Caicos Islands
+1664,4,MS,Montserrat
+1670,2,MP,Northern Mariana Islands
+1671,5,GU,Guam
+1684,4,AS,American Samoa
+1721,7,SX,Sint Maarten
+1758,13,LC,Saint Lucia
+1767,9,DM,Dominica
+1784,9,VC,Saint Vincent and the Grenadines
+1809,5,DO,Dominican Republic
+1829,5,DO,Dominican Republic
+1849,5,DO,Dominican Republic
+1868,16,TT,Trinidad and Tobago
+1869,11,KN,Saint Kitts and Nevis
+1876,12,JM,Jamaica
