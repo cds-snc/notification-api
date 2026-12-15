@@ -70,6 +70,13 @@ def expire_api_key(service_id, api_key_id):
 
 
 @transactional
+@version_class(ApiKey)
+def expire_api_key_instance(api_key):
+    api_key.expiry_date = datetime.utcnow()
+    db.session.add(api_key)
+
+
+@transactional
 @rate_limit_db_calls(key_prefix="update_api_key_last_used", period_seconds=10)
 def update_last_used_api_key(api_key_id, last_used=None) -> None:
     """
