@@ -1056,16 +1056,16 @@ paths:
                     status_code: 400
                     errors:
                       - error: "DataRatesNoticeRequiredError"
-                        message: "SMS templates that contain a link must end with a blank line (\\n\\n) followed by a data rates notice. Append one of the allowed notices to content, or set skip_data_rates_notice to true."
+                        message: "SMS templates that contain a link must end with a data rates notice. Add one of the allowed notices to the end of content, or set skip_data_rates_notice to true."
                     suggested_content: |-
                       Reset at ((reset_link)).
 
                       Data rates apply. Frais de données s'appliquent.
                     allowed_data_rates_notices:
-                      - "\n\nData rates apply. Frais de données s'appliquent."
-                      - "\n\nFrais de données s'appliquent. Data rates apply."
-                      - "\n\nData rates apply."
-                      - "\n\nFrais de données s'appliquent."
+                      - "Data rates apply. Frais de données s'appliquent."
+                      - "Frais de données s'appliquent. Data rates apply."
+                      - "Data rates apply."
+                      - "Frais de données s'appliquent."
 {% endif %}
         '401':
           description: {{ t("Unauthorized") }}
@@ -1303,16 +1303,16 @@ paths:
                     status_code: 400
                     errors:
                       - error: "DataRatesNoticeRequiredError"
-                        message: "SMS templates that contain a link must end with a blank line (\\n\\n) followed by a data rates notice. Append one of the allowed notices to content, or set skip_data_rates_notice to true."
+                        message: "SMS templates that contain a link must end with a data rates notice. Add one of the allowed notices to the end of content, or set skip_data_rates_notice to true."
                     suggested_content: |-
                       Hello ((name)), use ((reset_link)).
 
                       Data rates apply. Frais de données s'appliquent.
                     allowed_data_rates_notices:
-                      - "\n\nData rates apply. Frais de données s'appliquent."
-                      - "\n\nFrais de données s'appliquent. Data rates apply."
-                      - "\n\nData rates apply."
-                      - "\n\nFrais de données s'appliquent."
+                      - "Data rates apply. Frais de données s'appliquent."
+                      - "Frais de données s'appliquent. Data rates apply."
+                      - "Data rates apply."
+                      - "Frais de données s'appliquent."
 {% endif %}
         '401':
           description: {{ t("Unauthorized") }}

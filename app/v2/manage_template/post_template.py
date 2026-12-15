@@ -2,11 +2,9 @@ from flask import current_app, jsonify, request
 from jsonschema import ValidationError
 from notifications_utils import EMAIL_CHAR_COUNT_LIMIT, SMS_CHAR_COUNT_LIMIT, TEMPLATE_NAME_CHAR_COUNT_LIMIT
 from notifications_utils.data_rates_notice import (
-    DATA_RATES_NOTICE_SEPARATOR,
     DATA_RATES_NOTICES,
     add_data_rates_notice,
     contains_link,
-    split_data_rates_notice,
 )
 from notifications_utils.template import HTMLEmailTemplate, SMSMessageTemplate
 from sqlalchemy.orm.exc import NoResultFound
@@ -110,7 +108,7 @@ def _raise_if_content_or_name_over_limit(template):
         if (
             current_app.config["FF_DATA_RATES_NOTICE"]
             and template.template_type == SMS_TYPE
-            and split_data_rates_notice(template.content)[1] is not None
+            and _ends_with_data_rates_notice(template.content)
         ):
             message += " This is over 4 parts with the data rates notice included."
         raise BadRequestError(message=message)
@@ -120,24 +118,31 @@ def _raise_if_content_or_name_over_limit(template):
         raise BadRequestError(message=message)
 
 
+def _ends_with_data_rates_notice(content):
+    stripped = (content or "").rstrip()
+    for notice in DATA_RATES_NOTICES.values():
+        if stripped == notice or (stripped.endswith(notice) and stripped[-len(notice) - 1].isspace()):
+            return True
+    return False
+
+
 def _validate_data_rates_notice(template_type, content, skip_data_rates_notice=False):
     if not current_app.config["FF_DATA_RATES_NOTICE"] or template_type != SMS_TYPE:
         return None
 
-    body, notice_key = split_data_rates_notice(content)
-    if not contains_link(body) or notice_key is not None or skip_data_rates_notice:
+    if not contains_link(content) or _ends_with_data_rates_notice(content) or skip_data_rates_notice:
         return None
 
     message = (
-        "SMS templates that contain a link must end with a blank line (\\n\\n) followed by a data rates notice. "
-        "Append one of the allowed notices to content, or set skip_data_rates_notice to true."
+        "SMS templates that contain a link must end with a data rates notice. "
+        "Add one of the allowed notices to the end of content, or set skip_data_rates_notice to true."
     )
     return (
         jsonify(
             status_code=400,
             errors=[{"error": "DataRatesNoticeRequiredError", "message": message}],
-            suggested_content=add_data_rates_notice(body, "en_fr"),
-            allowed_data_rates_notices=[f"{DATA_RATES_NOTICE_SEPARATOR}{notice}" for notice in DATA_RATES_NOTICES.values()],
+            suggested_content=add_data_rates_notice(content, "en_fr"),
+            allowed_data_rates_notices=list(DATA_RATES_NOTICES.values()),
         ),
         400,
     )
