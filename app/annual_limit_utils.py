@@ -1,5 +1,3 @@
-import os
-import socket
 from datetime import datetime, timezone
 from typing import Callable, Optional, Tuple
 from uuid import UUID
@@ -83,11 +81,6 @@ def seed_data_in_redis(service_id: UUID) -> dict:
     return data
 
 
-def _worker_identity() -> str:
-    pod = os.getenv("HOSTNAME") or socket.gethostname()
-    return f"pod={pod} pid={os.getpid()}"
-
-
 def _overlay_default_counts(existing: Optional[dict]) -> dict:
     defaults = {field: 0 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
     if existing:
@@ -106,19 +99,16 @@ def _seed_data_with_lock(
       - (seeded_data, True) if this worker ran the seed.
       - (existing_or_default_data, False) if another worker already seeded, holds the lock, or Redis errored.
     """
-    worker_id = _worker_identity()
     try:
         lock = annual_limit_client.acquire_seeding_lock(service_id)
     except RedisError as e:
-        current_app.logger.error(
-            f"[alimit-debug] Failed to acquire annual limit seeding lock for service {service_id} ({worker_id}): {e}"
-        )
+        current_app.logger.error(f"[alimit-debug] Failed to acquire annual limit seeding lock for service {service_id}): {e}")
         statsd_client.incr("annual_limit.seed.lock_error")
         return (_overlay_default_counts(None), False)
 
     if lock is None:
         current_app.logger.info(
-            f"[alimit-debug] Service {service_id} seeding lock already held by another worker ({worker_id}); skipping seed."
+            f"[alimit-debug] Service {service_id} seeding lock already held by another worker ); skipping seed."
         )
         statsd_client.incr("annual_limit.seed.lock_contention")
         existing = annual_limit_client.get_all_notification_counts(service_id)
@@ -126,7 +116,7 @@ def _seed_data_with_lock(
             # On the v2 annual-limit enforcement path, an empty hash (e.g. right after the 05:30 UTC
             # nightly wipe) would return zeros and let an over-limit service pass; seed inline instead.
             current_app.logger.info(
-                f"[alimit-debug] Service {service_id} Redis hash is empty while lock is held ({worker_id}); seeding inline for v2."
+                f"[alimit-debug] Service {service_id} Redis hash is empty while lock is held; seeding inline for v2."
             )
             statsd_client.incr("annual_limit.seed.started")
             data = seed_data_in_redis(service_id)
@@ -139,11 +129,11 @@ def _seed_data_with_lock(
     try:
         if is_seeded_fn():
             current_app.logger.info(
-                f"[alimit-debug] Service {service_id} was already seeded before lock acquisition ({worker_id}); skipping seed."
+                f"[alimit-debug] Service {service_id} was already seeded before lock acquisition; skipping seed."
             )
             return (_overlay_default_counts(annual_limit_client.get_all_notification_counts(service_id)), False)
 
-        current_app.logger.info(f"[alimit-debug] Service {service_id} was not seeded ({worker_id}); starting seed.")
+        current_app.logger.info(f"[alimit-debug] Service {service_id} was not seeded; starting seed.")
         statsd_client.incr("annual_limit.seed.started")
         data = seed_data_in_redis(service_id)
         return (data, True)
@@ -152,7 +142,7 @@ def _seed_data_with_lock(
             annual_limit_client.release_seeding_lock(lock)
         except RedisError as e:
             current_app.logger.warning(
-                f"[alimit-debug] Failed to release annual limit seeding lock for service {service_id} ({worker_id}): {e}"
+                f"[alimit-debug] Failed to release annual limit seeding lock for service {service_id}): {e}"
             )
 
 
