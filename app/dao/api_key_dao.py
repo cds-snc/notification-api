@@ -9,7 +9,6 @@ from sqlalchemy.orm.exc import NoResultFound
 
 from app import db, signer_api_key
 from app.dao.dao_utils import transactional, version_class
-from app.history_meta import create_history
 from app.models import ApiKey
 from app.utils import rate_limit_db_calls
 
@@ -71,19 +70,10 @@ def expire_api_key(service_id, api_key_id):
 
 
 @transactional
-def revoke_api_key_if_active(service_id, api_key_id):
-    now = datetime.utcnow()
-    updated = ApiKey.query.filter(
-        ApiKey.id == api_key_id,
-        ApiKey.service_id == service_id,
-        or_(ApiKey.expiry_date.is_(None), ApiKey.expiry_date > now),
-    ).update({ApiKey.expiry_date: now}, synchronize_session=False)
-    if updated != 1:
-        return False
-
-    api_key = db.session().using_bind("writer").query(ApiKey).populate_existing().filter_by(id=api_key_id).one()
-    db.session.add(create_history(api_key))
-    return True
+@version_class(ApiKey)
+def expire_api_key_instance(api_key):
+    api_key.expiry_date = datetime.utcnow()
+    db.session.add(api_key)
 
 
 @transactional

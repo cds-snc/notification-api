@@ -2,11 +2,12 @@ from datetime import datetime
 
 import werkzeug
 from flask import Blueprint, current_app, jsonify, request
+from sqlalchemy.orm.exc import NoResultFound
 
 from app import DATETIME_FORMAT
 from app.dao.api_key_dao import (
+    expire_api_key_instance,
     get_api_key_by_secret,
-    revoke_api_key_if_active,
     update_compromised_api_key_info,
 )
 from app.dao.fact_notification_status_dao import (
@@ -123,19 +124,16 @@ def revoke_api_keys():
     try:
         api_key_token = api_key_data["token"]
         api_key = get_api_key_by_secret(api_key_token)
-    except Exception:
-        current_app.logger.info(
-            "Revoke api key: API key not found for token {}".format(api_key_data["token"])
-            if api_key_data.get("token")
-            else "Revoke api key: no token provided"
-        )
+    except (NoResultFound, ValueError):
+        current_app.logger.info("Revoke api key: API key not found for supplied token")
         return jsonify(result="ok"), 200
 
     # Step 2
-    if not revoke_api_key_if_active(api_key.service_id, api_key.id):
-        current_app.logger.info("API key {} for service {} is already revoked".format(api_key.id, api_key.service_id))
+    if api_key.expiry_date is not None and api_key.expiry_date <= datetime.utcnow():
+        current_app.logger.info("API key {} for service {} is already expired".format(api_key.id, api_key.service_id))
         return jsonify(result="already_revoked"), 200
 
+    expire_api_key_instance(api_key)
     current_app.logger.info("Expired api key {} for service {}".format(api_key.id, api_key.service_id))
 
     # Step 3
