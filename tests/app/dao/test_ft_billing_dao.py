@@ -30,6 +30,7 @@ from tests.app.conftest import create_template_category
 from tests.app.db import (
     create_annual_billing,
     create_ft_billing,
+    create_international_sms_rate,
     create_letter_rate,
     create_notification,
     create_notification_history,
@@ -264,6 +265,71 @@ def test_fetch_billing_data_for_day_is_grouped_by_international(notify_db_sessio
     assert len(results) == 2
     assert results[0].notifications_sent == 1
     assert results[1].notifications_sent == 1
+
+
+def _international_sms(template, prefix, rate_multiplier):
+    return save_notification(
+        create_notification(
+            template=template,
+            status="delivered",
+            international=True,
+            phone_prefix=prefix,
+            rate_multiplier=rate_multiplier,
+        )
+    )
+
+
+def test_fetch_billing_data_for_day_uses_international_sms_rate_over_stamped_multiplier(notify_db_session):
+    template = create_template(service=create_service(), template_type="sms")
+    create_international_sms_rate(prefix="44", multiplier=5)
+    _international_sms(template, prefix="44", rate_multiplier=2)
+
+    results = fetch_billing_data_for_day(datetime.utcnow().date())
+    assert [r.rate_multiplier for r in results] == [5]
+
+
+def test_fetch_billing_data_for_day_uses_international_sms_rate_in_effect_at_start_of_day(notify_db_session):
+    template = create_template(service=create_service(), template_type="sms")
+    today = datetime.utcnow().date()
+    start_of_today = datetime.combine(today, datetime.min.time())
+    create_international_sms_rate(prefix="44", multiplier=3, valid_from=datetime(2020, 1, 1))
+    create_international_sms_rate(prefix="44", multiplier=4, valid_from=start_of_today)
+    create_international_sms_rate(prefix="44", multiplier=9, valid_from=start_of_today + timedelta(days=1))
+    _international_sms(template, prefix="44", rate_multiplier=2)
+
+    results = fetch_billing_data_for_day(today)
+    assert [r.rate_multiplier for r in results] == [4]
+
+
+def test_fetch_billing_data_for_day_falls_back_to_stamped_multiplier_without_international_sms_rate(notify_db_session):
+    template = create_template(service=create_service(), template_type="sms")
+    create_international_sms_rate(prefix="44", multiplier=5)
+    _international_sms(template, prefix="33", rate_multiplier=2)
+
+    results = fetch_billing_data_for_day(datetime.utcnow().date())
+    assert [r.rate_multiplier for r in results] == [2]
+
+
+def test_fetch_billing_data_for_day_ignores_international_sms_rates_for_domestic_sms(notify_db_session):
+    template = create_template(service=create_service(), template_type="sms")
+    create_international_sms_rate(prefix="1", multiplier=7)
+    save_notification(create_notification(template=template, status="delivered", phone_prefix="1", rate_multiplier=1))
+
+    results = fetch_billing_data_for_day(datetime.utcnow().date())
+    assert [r.rate_multiplier for r in results] == [1]
+
+
+def test_fetch_billing_data_for_day_groups_prefixes_with_the_same_international_sms_rate(notify_db_session):
+    template = create_template(service=create_service(), template_type="sms")
+    create_international_sms_rate(prefix="44", multiplier=5)
+    create_international_sms_rate(prefix="33", multiplier=5)
+    _international_sms(template, prefix="44", rate_multiplier=6)
+    _international_sms(template, prefix="33", rate_multiplier=5)
+
+    results = fetch_billing_data_for_day(datetime.utcnow().date())
+    assert len(results) == 1
+    assert results[0].rate_multiplier == 5
+    assert results[0].notifications_sent == 2
 
 
 def test_fetch_billing_data_for_day_is_grouped_by_sms_sending_vehicle(notify_db_session):

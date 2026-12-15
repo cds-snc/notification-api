@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Any
 
 from flask import current_app
-from sqlalchemy import Date, Integer, and_, case, desc, func
+from sqlalchemy import Date, Integer, and_, case, desc, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app import db
@@ -17,6 +17,7 @@ from app.models import (
     SMS_TYPE,
     AnnualBilling,
     FactBilling,
+    InternationalSmsRate,
     LetterRate,
     Notification,
     NotificationHistory,
@@ -464,10 +465,32 @@ def fetch_billing_data_for_day(process_day: date, service_id=None):
     return transit_data
 
 
+def _rate_multiplier_for_billing(table, billing_day_start):
+    # International sends use the multiplier in effect at the start of the billing day.
+    # Fall back to the value stamped at send time if the prefix has no rate yet.
+    international_multiplier = (
+        select(InternationalSmsRate.multiplier)
+        .where(
+            InternationalSmsRate.prefix == table.phone_prefix,
+            InternationalSmsRate.valid_from <= billing_day_start,
+        )
+        .order_by(InternationalSmsRate.valid_from.desc())
+        .limit(1)
+        .correlate(table)
+        .scalar_subquery()
+    )
+    return func.coalesce(
+        case((table.international == True, international_multiplier)),  # noqa: E712
+        table.rate_multiplier,
+        1,
+    ).cast(Integer)
+
+
 def _query_for_billing_data(table, notification_type, start_date, end_date, service_id):
     billable_type_list = {
         SMS_TYPE: NOTIFICATION_STATUS_TYPES_BILLABLE,
     }
+    rate_multiplier = _rate_multiplier_for_billing(table, start_date)
     sms_sending_vehicle_case = case(
         # International SMS is always treated as long_code — rate_multiplier covers the cost
         (
@@ -507,7 +530,7 @@ def _query_for_billing_data(table, notification_type, start_date, end_date, serv
                     (table.notification_type == "email", "ses"),
                 ),
             ).label("sent_by"),
-            func.coalesce(table.rate_multiplier, 1).cast(Integer).label("rate_multiplier"),
+            rate_multiplier.label("rate_multiplier"),
             func.coalesce(table.international, False).label("international"),
             case((table.notification_type == "letter", table.billable_units)).label("letter_page_count"),
             func.sum(table.billable_units).label("billable_units"),
@@ -530,7 +553,7 @@ def _query_for_billing_data(table, notification_type, start_date, end_date, serv
             table.notification_type,
             "sent_by",
             "letter_page_count",
-            table.rate_multiplier,
+            rate_multiplier,
             table.international,
             Service.crown,
             table.postage,

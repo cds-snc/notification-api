@@ -261,6 +261,7 @@ def register_blueprint(application):
     from app.files.rest import files_blueprint, scan_verdict_callback_blueprint
     from app.inbound_number.rest import inbound_number_blueprint
     from app.inbound_sms.rest import inbound_sms as inbound_sms_blueprint
+    from app.international_sms_rates.rest import international_sms_rates_blueprint
     from app.invite.rest import invite as invite_blueprint
     from app.job.rest import job_blueprint
     from app.letter_branding.letter_branding_rest import letter_branding_blueprint
@@ -349,6 +350,8 @@ def register_blueprint(application):
     register_notify_blueprint(application, report_blueprint, requires_admin_auth)
 
     register_notify_blueprint(application, newsletter_blueprint, requires_admin_auth)
+
+    register_notify_blueprint(application, international_sms_rates_blueprint, requires_admin_auth)
 
 
 def register_v2_blueprints(application):
