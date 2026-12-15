@@ -212,6 +212,9 @@ def create_app(application, config=None):
     if not is_celery_worker:
         register_blueprint(application)
         register_v2_blueprints(application)
+        from app.v2.api_spec.get_api_spec import initialize_openapi_specs
+
+        initialize_openapi_specs(application)
 
     # Log the application configuration
     application.logger.info(f"Notify config: {config.get_safe_config()}")

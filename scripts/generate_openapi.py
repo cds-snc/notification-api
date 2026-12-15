@@ -12,7 +12,7 @@ Usage:
     python scripts/generate_openapi.py fr        # generates FR only
     python scripts/generate_openapi.py en fr     # explicit list of languages
 
-Inline-image documentation is excluded unless FF_ENABLE_INLINE_IMAGES is enabled
+Feature-flagged documentation is excluded unless the corresponding flag is enabled
 in the generation environment.
 
 Adding a new language:
@@ -20,61 +20,12 @@ Adding a new language:
     2. Run:  python scripts/generate_openapi.py <lang>
 """
 
-import csv
 import sys
 from pathlib import Path
 
-import jinja2
-from environs import Env
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-OPENAPI_DIR = Path(__file__).parent.parent / "openapi"
-TEMPLATE_FILE = OPENAPI_DIR / "v2-notifications-api.yaml.j2"
-TRANSLATIONS_DIR = OPENAPI_DIR / "translations"
-
-
-def load_translations(lang: str) -> dict[str, str]:
-    """Load a <lang>.csv translation table and return a dict of {english: translated}."""
-    csv_path = TRANSLATIONS_DIR / f"{lang}.csv"
-    if not csv_path.exists():
-        raise FileNotFoundError(
-            f"No translation file found for language '{lang}': {csv_path}\n"
-            f"Create {csv_path} with columns 'english,french' to add this language."
-        )
-    table: dict[str, str] = {}
-    with open(csv_path, newline="", encoding="utf-8") as f:
-        reader = csv.reader(f)
-        next(reader)  # skip header row (english,french)
-        for row in reader:
-            if len(row) >= 2:
-                table[row[0]] = row[1]
-    return table
-
-
-def render(lang: str) -> str:
-    """Render the Jinja2 template for *lang* and return the YAML text."""
-    env = jinja2.Environment(
-        loader=jinja2.FileSystemLoader(str(OPENAPI_DIR)),
-        keep_trailing_newline=True,
-        trim_blocks=True,
-        autoescape=jinja2.select_autoescape(
-            enabled_extensions=("html", "xml"),
-            default=False,
-        ),
-        undefined=jinja2.StrictUndefined,
-    )
-
-    if lang == "en":
-        # English is the base language — t() is a pass-through.
-        table: dict[str, str] = {}
-    else:
-        table = load_translations(lang)
-
-    # t(key) returns the translated string if one exists, otherwise the key
-    # itself (graceful fallback: untranslated strings stay in English).
-    env.globals["t"] = lambda key: table.get(key, key)
-
-    template = env.get_template(TEMPLATE_FILE.name)
-    return template.render(enable_inline_images=Env().bool("FF_ENABLE_INLINE_IMAGES", False))
+from openapi.renderer import OPENAPI_DIR, render  # noqa: E402
 
 
 def generate(lang: str) -> None:
