@@ -183,6 +183,7 @@ class Config(object):
         service_id.strip() for service_id in os.getenv("INLINE_IMAGE_SERVICE_IDS", "").split(",") if service_id.strip()
     ]
     FF_PT_SERVICE_SKIP_FRESHDESK = env.bool("FF_PT_SERVICE_SKIP_FRESHDESK", False)
+    FF_QUEUE_MESSAGE_ENVELOPE = env.bool("FF_QUEUE_MESSAGE_ENVELOPE", False)
     # Enables the /v2/reports API endpoints. Off by default so the feature stays hidden in production until launch.
     FF_REPORT_API = env.bool("FF_REPORT_API", False)
     FF_SMS_RATELIMIT = env.bool("FF_SMS_RATELIMIT", False)
