@@ -1,10 +1,16 @@
 import uuid
 
 import pytest
-
 from app.models import ServiceCallbackApi, ServiceInboundApi
-from app.service.callback_rest import _validate_not_localhost
+from notifications_utils.safe_https import HTTPSPolicyError, HTTPSTransportError, ResolvedAddress
+from notifications_utils.safe_https import validate as real_validate
+
 from tests.app.db import create_service_callback_api, create_service_inbound_api
+
+
+@pytest.fixture(autouse=True)
+def mock_callback_url_validation(mocker):
+    return mocker.patch("app.service.callback_url_validation.validate_safe_https_url")
 
 
 def test_create_service_inbound_api(admin_request, sample_service):
@@ -235,23 +241,41 @@ class TestSuspendCallbackApi:
         "https://sub.localhost/callback",
     ],
 )
-def test_validate_not_localhost_rejects_localhost_urls(url):
+def test_validate_callback_url_rejects_localhost_urls(url, mocker, mock_callback_url_validation):
     from app.errors import InvalidRequest
+    from app.service.callback_url_validation import validate_callback_url
+
+    mock_callback_url_validation.side_effect = real_validate
+    mocker.patch(
+        "notifications_utils._safe_https.resolver.SystemAddressResolver.resolve",
+        return_value=(ResolvedAddress.from_ip("127.0.0.1"),),
+    )
 
     with pytest.raises(InvalidRequest):
-        _validate_not_localhost(url)
+        validate_callback_url(url)
 
 
 @pytest.mark.parametrize(
     "url",
     [
-        "https://example.com/callback",
-        "https://my-service.gc.ca/callback",
-        None,
+        "https://8.8.8.8/callback",
+        "https://[2606:4700:4700::1111]/callback",
     ],
 )
-def test_validate_not_localhost_allows_valid_urls(url):
-    _validate_not_localhost(url)  # should not raise
+def test_validate_callback_url_allows_public_addresses(url, mock_callback_url_validation):
+    from app.service.callback_url_validation import validate_callback_url
+
+    mock_callback_url_validation.side_effect = real_validate
+    validate_callback_url(url)
+
+
+def test_localhost_is_rejected_without_dns_lookup(mock_callback_url_validation):
+    from app.errors import InvalidRequest
+    from app.service.callback_url_validation import validate_callback_url
+
+    with pytest.raises(InvalidRequest):
+        validate_callback_url("https://sub.localhost/callback")
+    mock_callback_url_validation.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -263,7 +287,12 @@ def test_validate_not_localhost_allows_valid_urls(url):
         "https://[::1]/callback",
     ],
 )
-def test_create_inbound_api_rejects_localhost(admin_request, sample_service, url):
+def test_create_inbound_api_rejects_localhost(admin_request, sample_service, url, mocker, mock_callback_url_validation):
+    mock_callback_url_validation.side_effect = real_validate
+    mocker.patch(
+        "notifications_utils._safe_https.resolver.SystemAddressResolver.resolve",
+        return_value=(ResolvedAddress.from_ip("127.0.0.1"),),
+    )
     data = {
         "url": url,
         "bearer_token": "some-unique-string",
@@ -275,7 +304,8 @@ def test_create_inbound_api_rejects_localhost(admin_request, sample_service, url
         _data=data,
         _expected_status=400,
     )
-    assert "localhost" in resp_json["message"].lower()
+    assert "localhost" in resp_json["message"]["url"][0].lower()
+    assert resp_json["message"]["code"] == "callback_url_not_allowed"
 
 
 @pytest.mark.parametrize(
@@ -287,7 +317,12 @@ def test_create_inbound_api_rejects_localhost(admin_request, sample_service, url
         "https://[::1]/callback",
     ],
 )
-def test_create_callback_api_rejects_localhost(admin_request, sample_service, url):
+def test_create_callback_api_rejects_localhost(admin_request, sample_service, url, mocker, mock_callback_url_validation):
+    mock_callback_url_validation.side_effect = real_validate
+    mocker.patch(
+        "notifications_utils._safe_https.resolver.SystemAddressResolver.resolve",
+        return_value=(ResolvedAddress.from_ip("127.0.0.1"),),
+    )
     data = {
         "url": url,
         "bearer_token": "some-unique-string",
@@ -299,4 +334,165 @@ def test_create_callback_api_rejects_localhost(admin_request, sample_service, ur
         _data=data,
         _expected_status=400,
     )
-    assert "localhost" in resp_json["message"].lower()
+    assert "localhost" in resp_json["message"]["url"][0].lower()
+    assert resp_json["message"]["code"] == "callback_url_not_allowed"
+
+
+@pytest.mark.parametrize(
+    "endpoint,model",
+    [
+        ("service_callback.create_service_inbound_api", ServiceInboundApi),
+        ("service_callback.create_service_callback_api", ServiceCallbackApi),
+    ],
+)
+def test_callback_url_policy_rejection_is_field_level_and_does_not_persist(
+    admin_request,
+    sample_service,
+    mock_callback_url_validation,
+    endpoint,
+    model,
+):
+    mock_callback_url_validation.side_effect = HTTPSPolicyError("unsafe_address")
+    data = {
+        "url": "https://callback.example/hook",
+        "bearer_token": "some-unique-string",
+        "updated_by_id": str(sample_service.users[0].id),
+    }
+
+    response = admin_request.post(
+        endpoint,
+        service_id=sample_service.id,
+        _data=data,
+        _expected_status=400,
+    )
+
+    assert response["message"]["code"] == "callback_url_not_allowed"
+    assert response["message"]["url"]
+    assert model.query.filter_by(service_id=sample_service.id).count() == 0
+
+
+@pytest.mark.parametrize(
+    "endpoint,create_callback,id_key",
+    [
+        ("service_callback.update_service_inbound_api", create_service_inbound_api, "inbound_api_id"),
+        ("service_callback.update_service_callback_api", create_service_callback_api, "callback_api_id"),
+    ],
+)
+def test_callback_update_rejects_policy_violation_without_changing_record(
+    admin_request,
+    sample_service,
+    mock_callback_url_validation,
+    endpoint,
+    create_callback,
+    id_key,
+):
+    callback = create_callback(service=sample_service, url="https://callback.example/original")
+    mock_callback_url_validation.side_effect = HTTPSPolicyError("unsafe_address")
+    data = {
+        "url": "https://callback.example/unsafe",
+        "updated_by_id": str(sample_service.users[0].id),
+    }
+
+    response = admin_request.post(
+        endpoint,
+        _data=data,
+        _expected_status=400,
+        service_id=sample_service.id,
+        **{id_key: callback.id},
+    )
+
+    assert response["message"]["code"] == "callback_url_not_allowed"
+    assert callback.url == "https://callback.example/original"
+
+
+def test_callback_schema_rejection_uses_callback_policy_error_contract(
+    admin_request, sample_service, mock_callback_url_validation
+):
+    mock_callback_url_validation.side_effect = real_validate
+    response = admin_request.post(
+        "service_callback.create_service_callback_api",
+        service_id=sample_service.id,
+        _data={
+            "url": "http://callback.example/hook",
+            "bearer_token": "some-unique-string",
+            "updated_by_id": str(sample_service.users[0].id),
+        },
+        _expected_status=400,
+    )
+
+    assert response["message"]["code"] == "callback_url_not_allowed"
+    assert response["message"]["url"]
+    assert ServiceCallbackApi.query.filter_by(service_id=sample_service.id).count() == 0
+
+
+@pytest.mark.parametrize("error_code", ["dns_resolution_failed", "dns_no_addresses"])
+@pytest.mark.parametrize(
+    "endpoint,model",
+    [
+        ("service_callback.create_service_inbound_api", ServiceInboundApi),
+        ("service_callback.create_service_callback_api", ServiceCallbackApi),
+    ],
+)
+def test_callback_create_dns_failure_is_retryable_server_error(
+    admin_request, sample_service, mock_callback_url_validation, endpoint, model, error_code
+):
+    mock_callback_url_validation.side_effect = HTTPSTransportError(error_code, details={"hostname": "secret.example"})
+    response = admin_request.post(
+        endpoint,
+        service_id=sample_service.id,
+        _data={
+            "url": "https://callback.example/hook",
+            "bearer_token": "some-unique-string",
+            "updated_by_id": str(sample_service.users[0].id),
+        },
+        _expected_status=503,
+    )
+    assert response["message"]["code"] == "callback_url_unresolvable"
+    assert response["message"]["url"]
+    assert "secret.example" not in str(response)
+    assert model.query.filter_by(service_id=sample_service.id).count() == 0
+
+
+@pytest.mark.parametrize("error_code", ["dns_resolution_failed", "dns_no_addresses"])
+@pytest.mark.parametrize(
+    "endpoint,create_callback,id_key",
+    [
+        ("service_callback.update_service_inbound_api", create_service_inbound_api, "inbound_api_id"),
+        ("service_callback.update_service_callback_api", create_service_callback_api, "callback_api_id"),
+    ],
+)
+def test_callback_update_dns_failure_preserves_record(
+    admin_request, sample_service, mock_callback_url_validation, endpoint, create_callback, id_key, error_code
+):
+    callback = create_callback(service=sample_service, url="https://callback.example/original")
+    mock_callback_url_validation.side_effect = HTTPSTransportError(error_code)
+    response = admin_request.post(
+        endpoint,
+        service_id=sample_service.id,
+        _data={"url": "https://callback.example/new", "updated_by_id": str(sample_service.users[0].id)},
+        _expected_status=503,
+        **{id_key: callback.id},
+    )
+    assert response["message"]["code"] == "callback_url_unresolvable"
+    assert callback.url == "https://callback.example/original"
+
+
+@pytest.mark.parametrize(
+    "endpoint,create_callback,id_key",
+    [
+        ("service_callback.update_service_inbound_api", create_service_inbound_api, "inbound_api_id"),
+        ("service_callback.update_service_callback_api", create_service_callback_api, "callback_api_id"),
+    ],
+)
+def test_callback_token_update_does_not_resolve_existing_url(
+    admin_request, sample_service, mock_callback_url_validation, endpoint, create_callback, id_key
+):
+    callback = create_callback(service=sample_service, bearer_token="old-secret-token")
+    admin_request.post(
+        endpoint,
+        service_id=sample_service.id,
+        _data={"bearer_token": "new-secret-token", "updated_by_id": str(sample_service.users[0].id)},
+        **{id_key: callback.id},
+    )
+    mock_callback_url_validation.assert_not_called()
+    assert callback.bearer_token == "new-secret-token"

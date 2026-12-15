@@ -1,9 +1,15 @@
-import json
 from datetime import datetime
+from unittest.mock import ANY
 
 import pytest
-import requests_mock
+from app.callbacks import CallbackHTTPError
+from app.celery.service_callback_tasks import (
+    _calculate_callback_retry_countdown,
+    send_complaint_to_service,
+    send_delivery_status_to_service,
+)
 from freezegun import freeze_time
+from notifications_utils.safe_https import HTTPSPolicyError, HTTPSResponse
 from tests.app.db import (
     create_complaint,
     create_notification,
@@ -15,15 +21,29 @@ from tests.app.db import (
 from tests.conftest import set_config_values
 
 from app import DATETIME_FORMAT, db, signer_complaint, signer_delivery_status
-from app.celery.service_callback_tasks import (
-    _calculate_callback_retry_countdown,
-    send_complaint_to_service,
-    send_delivery_status_to_service,
-)
+
+
+def _callback_response(status_code=200):
+    return HTTPSResponse(status_code=status_code, reason="", headers=(), body=b"")
+
+
+@pytest.fixture(autouse=True)
+def mock_callback_post(mocker):
+    return mocker.patch(
+        "app.celery.service_callback_tasks.post_callback",
+        return_value=_callback_response(),
+    )
+
+
+@pytest.fixture(autouse=True)
+def mock_callback_url_validation(mocker):
+    return mocker.patch("app.service.callback_url_validation.validate_safe_https_url")
 
 
 @pytest.mark.parametrize("notification_type", ["email", "letter", "sms"])
-def test_send_delivery_status_to_service_post_https_request_to_service_with_signed_data(notify_db_session, notification_type):
+def test_send_delivery_status_to_service_post_https_request_to_service_with_signed_data(
+    notify_db_session, notification_type, mock_callback_post
+):
     callback_api, template = _set_up_test_data(notification_type, "delivery_status")
     datestr = datetime(2017, 6, 20)
 
@@ -37,11 +57,9 @@ def test_send_delivery_status_to_service_post_https_request_to_service_with_sign
         )
     )
     signed_status_update = _set_up_data_for_status_update(callback_api, notification)
-    with requests_mock.Mocker() as request_mock:
-        request_mock.post(callback_api.url, json={}, status_code=200)
-        send_delivery_status_to_service(
-            notification.id, signed_status_update=signed_status_update, service_id=notification.service_id
-        )
+    send_delivery_status_to_service(
+        notification.id, signed_status_update=signed_status_update, service_id=notification.service_id
+    )
 
     mock_data = {
         "id": str(notification.id),
@@ -56,26 +74,17 @@ def test_send_delivery_status_to_service_post_https_request_to_service_with_sign
         "notification_type": notification_type,
     }
 
-    assert request_mock.call_count == 1
-    assert request_mock.request_history[0].url == callback_api.url
-    assert request_mock.request_history[0].method == "POST"
-    assert request_mock.request_history[0].text == json.dumps(mock_data)
-    assert request_mock.request_history[0].headers["Content-type"] == "application/json"
-    assert request_mock.request_history[0].headers["Authorization"] == "Bearer {}".format(callback_api.bearer_token)
+    mock_callback_post.assert_called_once_with(callback_api.url, mock_data, callback_api.bearer_token, timeout=5)
 
 
-def test_send_complaint_to_service_posts_https_request_to_service_with_signed_data(
-    notify_db_session,
-):
+def test_send_complaint_to_service_posts_https_request_to_service_with_signed_data(notify_db_session, mock_callback_post):
     with freeze_time("2001-01-01T12:00:00"):
         callback_api, template = _set_up_test_data("email", "complaint")
 
         notification = create_notification(template=template)
         complaint = create_complaint(service=template.service, notification=notification)
         complaint_data = _set_up_data_for_complaint(callback_api, complaint, notification)
-        with requests_mock.Mocker() as request_mock:
-            request_mock.post(callback_api.url, json={}, status_code=200)
-            send_complaint_to_service(complaint_data, notification.service_id)
+        send_complaint_to_service(complaint_data, notification.service_id)
 
         mock_data = {
             "notification_id": str(notification.id),
@@ -85,18 +94,13 @@ def test_send_complaint_to_service_posts_https_request_to_service_with_signed_da
             "complaint_date": datetime.utcnow().strftime(DATETIME_FORMAT),
         }
 
-        assert request_mock.call_count == 1
-        assert request_mock.request_history[0].url == callback_api.url
-        assert request_mock.request_history[0].method == "POST"
-        assert request_mock.request_history[0].text == json.dumps(mock_data)
-        assert request_mock.request_history[0].headers["Content-type"] == "application/json"
-        assert request_mock.request_history[0].headers["Authorization"] == "Bearer {}".format(callback_api.bearer_token)
+        mock_callback_post.assert_called_once_with(callback_api.url, mock_data, callback_api.bearer_token, timeout=5)
 
 
 @pytest.mark.parametrize("notification_type", ["email", "letter", "sms"])
 @pytest.mark.parametrize("status_code", [429, 500, 503])
 def test__send_data_to_service_callback_api_retries_if_request_returns_error_code_with_signed_data(
-    notify_db_session, mocker, notification_type, status_code
+    notify_db_session, mocker, mock_callback_post, notification_type, status_code
 ):
     callback_api, template = _set_up_test_data(notification_type, "delivery_status")
     datestr = datetime(2017, 6, 20)
@@ -112,19 +116,45 @@ def test__send_data_to_service_callback_api_retries_if_request_returns_error_cod
     signed_data = _set_up_data_for_status_update(callback_api, notification)
     mocked = mocker.patch("app.celery.service_callback_tasks.send_delivery_status_to_service.retry")
     mocker.patch("app.celery.service_callback_tasks.random.uniform", return_value=5)
-    with requests_mock.Mocker() as request_mock:
-        request_mock.post(callback_api.url, json={}, status_code=status_code)
-        send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
+    mock_callback_post.side_effect = CallbackHTTPError(status_code)
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
 
     assert mocked.call_count == 1
     assert mocked.call_args[1]["queue"] == "service-callbacks-retry"
     assert mocked.call_args[1]["countdown"] == 5
 
 
+def test_send_delivery_status_to_service_does_not_retry_policy_failure(notify_db_session, mocker, mock_callback_post):
+    callback_api, template = _set_up_test_data("email", "delivery_status")
+    notification = save_notification(
+        create_notification(
+            template=template,
+            created_at=datetime(2017, 6, 20),
+            updated_at=datetime(2017, 6, 20),
+            sent_at=datetime(2017, 6, 20),
+            status="sent",
+        )
+    )
+    signed_data = _set_up_data_for_status_update(callback_api, notification)
+    mock_callback_post.side_effect = HTTPSPolicyError("unsafe_address")
+    mocked_retry = mocker.patch("app.celery.service_callback_tasks.send_delivery_status_to_service.retry")
+    mocked_suspend = mocker.patch(
+        "app.celery.service_callback_tasks.suspend_unsuspend_service_callback_api",
+        return_value=callback_api,
+    )
+    mocker.patch("app.celery.service_callback_tasks.notify_celery.send_task")
+
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
+
+    mocked_retry.assert_not_called()
+    mocked_suspend.assert_called_once()
+
+
 def test_send_delivery_status_to_service_suspends_callback_and_sends_email_when_retries_exhausted(
     notify_db_session,
     notify_api,
     mocker,
+    mock_callback_post,
 ):
     callback_api, template = _set_up_test_data("email", "delivery_status")
     datestr = datetime(2017, 6, 20)
@@ -150,9 +180,8 @@ def test_send_delivery_status_to_service_suspends_callback_and_sends_email_when_
     )
     mocked_send_task = mocker.patch("app.celery.service_callback_tasks.notify_celery.send_task")
 
-    with requests_mock.Mocker() as request_mock:
-        request_mock.post(callback_api.url, json={}, status_code=500)
-        send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
+    mock_callback_post.side_effect = CallbackHTTPError(500)
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
 
     mocked_suspend.assert_called_once()
     suspend_call = mocked_suspend.call_args
@@ -171,6 +200,7 @@ def test_send_delivery_status_to_service_suspends_callback_and_sends_email_when_
 def test_send_delivery_status_to_service_does_not_send_suspension_email_if_callback_already_suspended(
     notify_db_session,
     mocker,
+    mock_callback_post,
 ):
     service = create_service(restricted=True)
     template = create_template(service=service, template_type="email", subject="Hello")
@@ -202,11 +232,10 @@ def test_send_delivery_status_to_service_does_not_send_suspension_email_if_callb
     mocked_suspend = mocker.patch("app.celery.service_callback_tasks.suspend_unsuspend_service_callback_api")
     mocked_send_task = mocker.patch("app.celery.service_callback_tasks.notify_celery.send_task")
 
-    with requests_mock.Mocker() as request_mock:
-        request_mock.post(callback_api.url, json={}, status_code=500)
-        send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
+    mock_callback_post.side_effect = CallbackHTTPError(500)
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
 
-    assert request_mock.call_count == 0
+    mock_callback_post.assert_not_called()
     mocked_retry.assert_not_called()
     mocked_suspend.assert_not_called()
     mocked_send_task.assert_not_called()
@@ -215,6 +244,7 @@ def test_send_delivery_status_to_service_does_not_send_suspension_email_if_callb
 def test_send_delivery_status_to_service_rebinds_to_current_callback_when_callback_url_changes(
     notify_db_session,
     mocker,
+    mock_callback_post,
 ):
     callback_api, template = _set_up_test_data("email", "delivery_status")
     datestr = datetime(2017, 6, 20)
@@ -239,13 +269,9 @@ def test_send_delivery_status_to_service_rebinds_to_current_callback_when_callba
     mocked_send_task = mocker.patch("app.celery.service_callback_tasks.notify_celery.send_task")
     mocked_suspend = mocker.patch("app.celery.service_callback_tasks.suspend_unsuspend_service_callback_api")
 
-    with requests_mock.Mocker() as request_mock:
-        request_mock.post(new_url, json={}, status_code=200)
-        send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
 
-    assert request_mock.call_count == 1
-    assert request_mock.request_history[0].url == new_url
-    assert request_mock.request_history[0].headers["Authorization"] == f"Bearer {new_token}"
+    mock_callback_post.assert_called_once_with(new_url, ANY, new_token, timeout=5)
     mocked_retry.assert_not_called()
     mocked_suspend.assert_not_called()
     mocked_send_task.assert_not_called()
@@ -255,6 +281,7 @@ def test_send_delivery_status_to_service_suspends_current_callback_when_stale_pa
     notify_db_session,
     notify_api,
     mocker,
+    mock_callback_post,
 ):
     callback_api, template = _set_up_test_data("email", "delivery_status")
     datestr = datetime(2017, 6, 20)
@@ -286,12 +313,10 @@ def test_send_delivery_status_to_service_suspends_current_callback_when_stale_pa
     )
     mocked_send_task = mocker.patch("app.celery.service_callback_tasks.notify_celery.send_task")
 
-    with requests_mock.Mocker() as request_mock:
-        request_mock.post(new_url, json={}, status_code=500)
-        send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
+    mock_callback_post.side_effect = CallbackHTTPError(500)
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
 
-    assert request_mock.call_count == 1
-    assert request_mock.request_history[0].url == new_url
+    mock_callback_post.assert_called_once()
     mocked_suspend.assert_called_once()
     suspend_call = mocked_suspend.call_args
     assert suspend_call.args[0].id == callback_api.id
@@ -339,8 +364,9 @@ def test_calculate_callback_retry_countdown_applies_jitter_with_expected_bounds(
 
 
 @pytest.mark.parametrize("notification_type", ["email", "letter", "sms"])
-def test__send_data_to_service_callback_api_does_not_retry_if_request_returns_404_with_signed_data(
-    notify_db_session, mocker, notification_type
+@pytest.mark.parametrize("status_code", [301, 307, 404])
+def test__send_data_to_service_callback_api_does_not_retry_permanent_http_error(
+    notify_db_session, mocker, mock_callback_post, notification_type, status_code
 ):
     callback_api, template = _set_up_test_data(notification_type, "delivery_status")
     datestr = datetime(2017, 6, 20)
@@ -355,14 +381,13 @@ def test__send_data_to_service_callback_api_does_not_retry_if_request_returns_40
     )
     signed_data = _set_up_data_for_status_update(callback_api, notification)
     mocked = mocker.patch("app.celery.service_callback_tasks.send_delivery_status_to_service.retry")
-    with requests_mock.Mocker() as request_mock:
-        request_mock.post(callback_api.url, json={}, status_code=404)
-        send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
+    mock_callback_post.side_effect = CallbackHTTPError(status_code)
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
 
     assert mocked.call_count == 0
 
 
-def test_send_delivery_status_to_service_succeeds_if_sent_at_is_none(notify_db_session, mocker):
+def test_send_delivery_status_to_service_succeeds_if_sent_at_is_none(notify_db_session, mocker, mock_callback_post):
     callback_api, template = _set_up_test_data("email", "delivery_status")
     datestr = datetime(2017, 6, 20)
     notification = save_notification(
@@ -376,9 +401,8 @@ def test_send_delivery_status_to_service_succeeds_if_sent_at_is_none(notify_db_s
     )
     signed_data = _set_up_data_for_status_update(callback_api, notification)
     mocked = mocker.patch("app.celery.service_callback_tasks.send_delivery_status_to_service.retry")
-    with requests_mock.Mocker() as request_mock:
-        request_mock.post(callback_api.url, json={}, status_code=404)
-        send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
+    mock_callback_post.side_effect = CallbackHTTPError(404)
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
 
     assert mocked.call_count == 0
 

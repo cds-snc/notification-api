@@ -1,10 +1,6 @@
 import uuid
 
 import pytest
-from itsdangerous import BadSignature
-from sqlalchemy.exc import SQLAlchemyError
-
-from app import signer_bearer_token
 from app.dao.service_callback_api_dao import (
     get_service_callback_api,
     get_service_delivery_status_callback_api_for_service,
@@ -14,6 +10,10 @@ from app.dao.service_callback_api_dao import (
     suspend_unsuspend_service_callback_api,
 )
 from app.models import ServiceCallbackApi
+from itsdangerous import BadSignature
+from sqlalchemy.exc import SQLAlchemyError
+
+from app import signer_bearer_token
 from tests.app.db import create_service_callback_api
 from tests.conftest import set_signer_secret_key
 

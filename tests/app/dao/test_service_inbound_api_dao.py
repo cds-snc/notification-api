@@ -1,9 +1,6 @@
 import uuid
 
 import pytest
-from sqlalchemy.exc import SQLAlchemyError
-
-from app import signer_bearer_token
 from app.dao.service_inbound_api_dao import (
     get_service_inbound_api,
     get_service_inbound_api_for_service,
@@ -11,6 +8,9 @@ from app.dao.service_inbound_api_dao import (
     save_service_inbound_api,
 )
 from app.models import ServiceInboundApi
+from sqlalchemy.exc import SQLAlchemyError
+
+from app import signer_bearer_token
 from tests.app.db import create_service_inbound_api
 
 

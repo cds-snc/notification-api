@@ -1,11 +1,11 @@
-import json
 import random
 
 from flask import current_app
+from notifications_utils.safe_https import HTTPSPolicyError, HTTPSTransportError
 from notifications_utils.statsd_decorators import statsd
-from requests import HTTPError, RequestException, request
 
-from app import notify_celery, signer_complaint, signer_delivery_status
+from app import notify_celery, signer_complaint, signer_delivery_status, statsd_client
+from app.callbacks import CallbackHTTPError, callback_origin, post_callback
 from app.config import QueueNames
 from app.dao.service_callback_api_dao import (
     get_service_complaint_callback_api_for_service,
@@ -105,40 +105,51 @@ def _send_data_to_service_callback_api(self, service_id, data, service_callback_
     if callback_api.url != service_callback_url:
         current_app.logger.info(
             f"{function_name} callback URL changed for service: {service_id} callback_type: {callback_type}. "
-            f"Current URL {callback_api.url} does not match task URL {service_callback_url}. "
+            f"Current origin: {callback_origin(callback_api.url)}; "
+            f"task origin: {callback_origin(service_callback_url)}. "
             f"Rebinding callback send to current URL for notification_id: {notification_id}."
         )
 
     try:
         current_app.logger.info(
-            "{} sending {} to {} service: {}".format(function_name, notification_id, callback_target_url, service_id)
+            "{} sending {} to {} for service: {}".format(
+                function_name, notification_id, callback_origin(callback_target_url), service_id
+            )
         )
-        response = request(
-            method="POST",
-            url=callback_target_url,
-            data=json.dumps(data),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {callback_target_token}",
-            },
-            timeout=5,
-        )
+        response = post_callback(callback_target_url, data, callback_target_token, timeout=5)
 
         current_app.logger.info(
-            f"{function_name} sent {notification_id} to {callback_target_url} service: {service_id}, response {response.status_code}"
+            f"{function_name} sent {notification_id} to {callback_origin(callback_target_url)} "
+            f"for service: {service_id}, response {response.status_code}"
         )
-
-        response.raise_for_status()
-    except RequestException as e:
+    except HTTPSPolicyError as e:
+        statsd_client.incr(f"callback.safe_https.{callback_type}.policy_rejection")
         current_app.logger.warning(
-            f"{function_name} request failed for notification_id: {notification_id} to url: {callback_target_url} service: {service_id} exc: {e}"
+            f"{function_name} policy rejected callback for notification_id: {notification_id} "
+            f"service: {service_id}, code: {e.code}"
         )
-        # Retry if the response status code is server-side or 429 (too many requests).
-        if not isinstance(e, HTTPError) or e.response.status_code >= 500 or e.response.status_code == 429:
+        _suspend_service_callback_and_send_email(
+            service_id=service_id,
+            callback_api=callback_api,
+            callback_type=callback_type,
+            failed_callback_url=callback_target_url,
+        )
+    except (CallbackHTTPError, HTTPSTransportError) as e:
+        error_code = e.code if isinstance(e, HTTPSTransportError) else e.status_code
+        if isinstance(e, HTTPSTransportError):
+            statsd_client.incr(f"callback.safe_https.{callback_type}.transport_failure")
+        current_app.logger.warning(
+            f"{function_name} request failed for notification_id: {notification_id} "
+            f"to {callback_origin(callback_target_url)} service: {service_id}, code: {error_code}"
+        )
+        # Retry server-side HTTP failures and 429, as well as retryable transport failures.
+        should_retry = e.retryable if isinstance(e, HTTPSTransportError) else e.status_code >= 500 or e.status_code == 429
+        if should_retry:
             countdown = _calculate_callback_retry_countdown(self.request.retries)
             try:
                 self.retry(queue=QueueNames.CALLBACKS_RETRY, countdown=countdown)
             except self.MaxRetriesExceededError:
+                statsd_client.incr(f"callback.safe_https.{callback_type}.retry_exhausted")
                 _suspend_service_callback_and_send_email(
                     service_id=service_id,
                     callback_api=callback_api,
@@ -146,9 +157,17 @@ def _send_data_to_service_callback_api(self, service_id, data, service_callback_
                     failed_callback_url=callback_target_url,
                 )
                 current_app.logger.warning(
-                    f"Retry: {function_name} has retried the max num of times for callback url {callback_target_url} "
+                    f"Retry: {function_name} has retried the max num of times for callback origin "
+                    f"{callback_origin(callback_target_url)} "
                     f"notification_id: {notification_id} service: {service_id}"
                 )
+        elif isinstance(e, HTTPSTransportError):
+            _suspend_service_callback_and_send_email(
+                service_id=service_id,
+                callback_api=callback_api,
+                callback_type=callback_type,
+                failed_callback_url=callback_target_url,
+            )
 
 
 def _get_service_callback_api_for_type(service_id, callback_type):
@@ -176,6 +195,7 @@ def _suspend_service_callback_and_send_email(service_id, callback_api, callback_
         )
         return
 
+    statsd_client.incr(f"callback.safe_https.{callback_type}.suspended")
     notify_celery.send_task(
         "send-service-callback-suspension-email",
         kwargs={"service_id": str(callback_api.service_id)},

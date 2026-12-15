@@ -1,4 +1,4 @@
-from app.schema_validation.definitions import https_url, uuid
+from app.schema_validation.definitions import uuid
 
 create_service_callback_api_schema = {
     "$schema": "http://json-schema.org/draft-04/schema#",
@@ -6,7 +6,7 @@ create_service_callback_api_schema = {
     "type": "object",
     "title": "Create service callback/inbound api",
     "properties": {
-        "url": https_url,
+        "url": {"type": "string"},
         "bearer_token": {"type": "string", "minLength": 10},
         "updated_by_id": uuid,
     },
@@ -19,7 +19,7 @@ update_service_callback_api_schema = {
     "type": "object",
     "title": "Create service callback/inbound api",
     "properties": {
-        "url": https_url,
+        "url": {"type": "string"},
         "bearer_token": {"type": "string", "minLength": 10},
         "updated_by_id": uuid,
     },
