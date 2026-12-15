@@ -19,6 +19,8 @@ from app.aws.mocks import (
     pinpoint_successful_callback,
 )
 from app.celery.process_pinpoint_receipts_tasks import process_pinpoint_results
+from app.celery.tasks import seed_annual_limit_in_redis
+from app.config import QueueNames
 from app.dao.notifications_dao import get_notification_by_id
 from app.models import (
     NOTIFICATION_DELIVERED,
@@ -515,6 +517,10 @@ class TestAnnualLimits:
         mocker.patch("app.annual_limit_client.increment_sms_delivered")
         mocker.patch("app.annual_limit_client.increment_sms_failed")
         mock_seed_annual_limit = mocker.patch("app.annual_limit_client.seed_annual_limit_notifications")
+        mock_apply_async = mocker.patch(
+            "app.celery.tasks.seed_annual_limit_in_redis.apply_async",
+            side_effect=lambda args, queue, **kwargs: seed_annual_limit_in_redis(*args),
+        )
 
         notification = save_notification(
             create_notification(
@@ -540,6 +546,12 @@ class TestAnnualLimits:
                 }
             )
 
+            mock_apply_async.assert_called_once_with(
+                args=[str(notification.service_id)],
+                queue=QueueNames.PERIODIC,
+                soft_time_limit=240,
+                time_limit=270,
+            )
             mock_seed_annual_limit.assert_called_once_with(notification.service_id, expected_data)
             annual_limit_client.increment_sms_delivered.assert_not_called()
             annual_limit_client.increment_sms_failed.assert_not_called()

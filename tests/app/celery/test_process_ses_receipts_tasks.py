@@ -30,6 +30,8 @@ from app.celery.research_mode_tasks import (
     ses_notification_callback,
     ses_soft_bounce_callback,
 )
+from app.celery.tasks import seed_annual_limit_in_redis
+from app.config import QueueNames
 from app.dao.notifications_dao import get_notification_by_id
 from app.models import (
     NOTIFICATION_HARD_BOUNCE,
@@ -568,6 +570,10 @@ class TestAnnualLimits:
         mocker.patch("app.annual_limit_client.increment_email_delivered")
         mocker.patch("app.annual_limit_client.increment_email_failed")
         mock_seed_annual_limit = mocker.patch("app.annual_limit_client.seed_annual_limit_notifications")
+        mock_apply_async = mocker.patch(
+            "app.celery.tasks.seed_annual_limit_in_redis.apply_async",
+            side_effect=lambda args, queue, **kwargs: seed_annual_limit_in_redis(*args),
+        )
 
         notification = save_notification(
             create_notification(
@@ -592,6 +598,12 @@ class TestAnnualLimits:
                 }
             )
 
+            mock_apply_async.assert_called_once_with(
+                args=[str(notification.service_id)],
+                queue=QueueNames.PERIODIC,
+                soft_time_limit=240,
+                time_limit=270,
+            )
             mock_seed_annual_limit.assert_called_once_with(notification.service_id, expected_data)
             annual_limit_client.increment_email_delivered.assert_not_called()
             annual_limit_client.increment_email_failed.assert_not_called()
@@ -726,3 +738,24 @@ def test_complaint_retry_logic():
     # Should return the complaint for retry since no notification was found
     assert len(complaints_to_retry) == 1
     assert complaints_to_retry[0]["mail"]["messageId"] == "missing-notification-id"
+
+
+def test_process_ses_results_checks_annual_limit_once_per_service_in_batch(sample_email_template, mocker):
+    """A batch of SES receipts for the same service should only check annual-limit seeding once."""
+    save_notification(create_notification(template=sample_email_template, reference="ref_batch_1", status="sending"))
+    save_notification(create_notification(template=sample_email_template, reference="ref_batch_2", status="sending"))
+
+    mock_get_v3 = mocker.patch(
+        "app.celery.process_ses_receipts_tasks.get_annual_limit_notifications_v3",
+        return_value=({}, False),
+    )
+    mock_incr = mocker.patch("app.celery.process_ses_receipts_tasks.annual_limit_client.increment_email_delivered")
+    mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value={})
+    mocker.patch("app.celery.process_ses_receipts_tasks._check_and_queue_callback_task")
+
+    msg1 = ses_notification_callback(reference="ref_batch_1")["Messages"][0]
+    msg2 = ses_notification_callback(reference="ref_batch_2")["Messages"][0]
+
+    assert process_ses_results({"Messages": [msg1, msg2]}) is True
+    mock_get_v3.assert_called_once_with(sample_email_template.service_id)
+    assert mock_incr.call_count == 2

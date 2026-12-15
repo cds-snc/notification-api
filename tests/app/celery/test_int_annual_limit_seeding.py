@@ -16,6 +16,8 @@ from app import annual_limit_client
 from app.aws.mocks import sns_success_callback
 from app.celery.process_sns_receipts_tasks import process_sns_results
 from app.celery.reporting_tasks import create_nightly_notification_status_for_day
+from app.celery.tasks import seed_annual_limit_in_redis
+from app.config import QueueNames
 
 redis = create_redis_fixture(scope="function")
 
@@ -61,10 +63,14 @@ def test_int_annual_limit_seeding_and_incrementation_flows_in_celery(redis, samp
     for service in services:
         assert all(value == 0 for value in annual_limit_client.get_all_notification_counts(service.id).values())
 
-    # Moving onto day 2 - Testing the seeding process
+    # Moving onto day 2 - Testing the async seeding process
+    mock_seed_apply_async = mocker.patch(
+        "app.celery.tasks.seed_annual_limit_in_redis.apply_async",
+        side_effect=lambda args, queue, **kwargs: seed_annual_limit_in_redis(*args),
+    )
     with freeze_time("2019-04-02T010:00"), set_config(notify_api, "REDIS_ENABLED", True):
         # Insert delivered and failed notifications into the db so we can test that
-        # the seeding process in process_sns_results collects notification counts correctly
+        # the seeding process triggered by process_sns_results collects notification counts correctly
         for service in services:
             template_email = next(template for template in service.templates if template.template_type == "email")
             template_sms = next(template for template in service.templates if template.template_type == "sms")
@@ -83,8 +89,14 @@ def test_int_annual_limit_seeding_and_incrementation_flows_in_celery(redis, samp
                     sent_at=datetime.utcnow(),
                 )
             )
-            # Invoke the process_sns_receipts task to re-seed the annual limit counts for the day in redis
+            # Invoke the process_sns_receipts task to enqueue async re-seeding of annual limit counts for the day in redis
             process_sns_results(sns_success_callback(reference=f"{service.name}-ref"))
+            mock_seed_apply_async.assert_any_call(
+                args=[str(service.id)],
+                queue=QueueNames.PERIODIC,
+                soft_time_limit=240,
+                time_limit=270,
+            )
 
             expected_counts = {
                 "sms_failed_today": 1,

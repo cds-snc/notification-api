@@ -7,10 +7,15 @@ from notifications_utils.clients.redis.annual_limit import (
 from redis.exceptions import RedisError
 
 from app.annual_limit_utils import (
+    enqueue_annual_limit_seed,
     get_annual_limit_notifications_v2,
     get_annual_limit_notifications_v3,
+    run_annual_limit_seed,
     seed_data_in_redis,
 )
+from app.celery.tasks import seed_annual_limit_in_redis
+from app.config import QueueNames
+from celery.exceptions import SoftTimeLimitExceeded
 from tests.conftest import set_config
 
 
@@ -97,52 +102,107 @@ class TestAnnualLimitUtils:
         # set_seeded_at should NOT be called by seed_data_in_redis (it's handled inside seed_annual_limit_notifications)
         mock_set_seeded_at.assert_not_called()
 
-    def test_get_annual_limit_notifications_v3_acquires_and_releases_seeding_lock(self, client, mocker, sample_service):
+    def test_get_annual_limit_notifications_v3_enqueues_async_seed_when_not_seeded(self, client, mocker, sample_service):
+        existing_counts = {field: 3 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
+        mocker.patch("app.annual_limit_client.was_seeded_today", return_value=False)
+        mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value=existing_counts)
+        mock_enqueue = mocker.patch("app.annual_limit_utils.enqueue_annual_limit_seed", return_value=True)
+        mock_seed = mocker.patch("app.annual_limit_utils.seed_data_in_redis")
+
+        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+
+        assert data == existing_counts
+        assert did_we_seed is True
+        mock_enqueue.assert_called_once_with(sample_service.id)
+        mock_seed.assert_not_called()
+
+    def test_enqueue_annual_limit_seed_deduplicates_per_service(self, client, mocker, sample_service):
+        mock_mark = mocker.patch("app.annual_limit_client.mark_seed_queued", side_effect=[True, False])
+        mock_apply_async = mocker.patch("app.celery.tasks.seed_annual_limit_in_redis.apply_async")
+
+        assert enqueue_annual_limit_seed(sample_service.id) is True
+        assert enqueue_annual_limit_seed(sample_service.id) is False
+
+        mock_mark.assert_called_with(sample_service.id, ttl=300)
+        mock_apply_async.assert_called_once_with(
+            args=[str(sample_service.id)],
+            queue=QueueNames.PERIODIC,
+            soft_time_limit=240,
+            time_limit=270,
+        )
+
+    def test_enqueue_annual_limit_seed_clears_dedupe_key_on_broker_failure(self, client, mocker, sample_service):
+        mocker.patch("app.annual_limit_client.mark_seed_queued", return_value=True)
+        mocker.patch("app.celery.tasks.seed_annual_limit_in_redis.apply_async", side_effect=RuntimeError("broker down"))
+        mock_clear = mocker.patch("app.annual_limit_client.clear_seed_queued")
+        mock_log_error = mocker.patch("app.annual_limit_utils.current_app.logger.error")
+
+        assert enqueue_annual_limit_seed(sample_service.id) is False
+
+        mock_clear.assert_called_once_with(sample_service.id)
+        mock_log_error.assert_called_once()
+        assert str(sample_service.id) in mock_log_error.call_args[0][0]
+
+    def test_seed_annual_limit_in_redis_task_acquires_releases_lock_and_clears_queued_key(self, client, mocker, sample_service):
         fake_lock = mocker.Mock()
         mocker.patch("app.annual_limit_client.was_seeded_today", return_value=False)
         mock_acquire = mocker.patch("app.annual_limit_client.acquire_seeding_lock", return_value=fake_lock)
         mock_release = mocker.patch("app.annual_limit_client.release_seeding_lock", return_value=True)
+        mock_clear = mocker.patch("app.annual_limit_client.clear_seed_queued")
         seeded_data = {field: 1 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
         mock_seed = mocker.patch("app.annual_limit_utils.seed_data_in_redis", return_value=seeded_data)
 
-        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+        seed_annual_limit_in_redis(str(sample_service.id))
 
-        assert data == seeded_data
-        assert did_we_seed is True
         mock_acquire.assert_called_once_with(sample_service.id, ttl=300, blocking_timeout=None)
         mock_seed.assert_called_once_with(sample_service.id)
         mock_release.assert_called_once_with(fake_lock)
+        mock_clear.assert_called_once_with(sample_service.id)
 
-    def test_get_annual_limit_notifications_v3_skips_seed_when_lock_held(self, client, mocker, sample_service):
-        existing_counts = {field: 3 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
+    def test_run_annual_limit_seed_logs_error_and_keeps_cooldown_on_soft_time_limit(self, client, mocker, sample_service):
+        fake_lock = mocker.Mock()
         mocker.patch("app.annual_limit_client.was_seeded_today", return_value=False)
+        mocker.patch("app.annual_limit_client.acquire_seeding_lock", return_value=fake_lock)
+        mock_release = mocker.patch("app.annual_limit_client.release_seeding_lock", return_value=True)
+        mock_clear = mocker.patch("app.annual_limit_client.clear_seed_queued")
+        mocker.patch("app.annual_limit_utils.seed_data_in_redis", side_effect=SoftTimeLimitExceeded())
+        mock_log_error = mocker.patch("app.annual_limit_utils.current_app.logger.error")
+
+        with pytest.raises(SoftTimeLimitExceeded):
+            run_annual_limit_seed(sample_service.id)
+
+        mock_release.assert_called_once_with(fake_lock)
+        mock_clear.assert_not_called()
+        mock_log_error.assert_called_once()
+        assert str(sample_service.id) in mock_log_error.call_args[0][0]
+
+    def test_run_annual_limit_seed_skips_when_lock_held(self, client, mocker, sample_service):
+        existing_counts = {field: 3 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
         mocker.patch("app.annual_limit_client.acquire_seeding_lock", return_value=None)
         mocker.patch("app.annual_limit_client.has_fiscal_year_counts", return_value=True)
         mock_release = mocker.patch("app.annual_limit_client.release_seeding_lock")
         mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value=existing_counts)
         mock_seed = mocker.patch("app.annual_limit_utils.seed_data_in_redis")
 
-        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+        data, did_we_seed = run_annual_limit_seed(sample_service.id)
 
         assert data == existing_counts
         assert did_we_seed is False
         mock_seed.assert_not_called()
         mock_release.assert_not_called()
 
-    def test_get_annual_limit_notifications_v2_returns_existing_counts_when_lock_held_and_fiscal_counts_present(
-        self, client, mocker, sample_service
-    ):
+    def test_get_annual_limit_notifications_v2_enqueues_async_when_fiscal_counts_present(self, client, mocker, sample_service):
         existing_counts = {field: 9 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
         mocker.patch("app.annual_limit_client.was_seeded_today", return_value=False)
-        mock_acquire = mocker.patch("app.annual_limit_client.acquire_seeding_lock", return_value=None)
         mocker.patch("app.annual_limit_client.has_fiscal_year_counts", return_value=True)
         mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value=existing_counts)
+        mock_enqueue = mocker.patch("app.annual_limit_utils.enqueue_annual_limit_seed", return_value=True)
         mock_seed = mocker.patch("app.annual_limit_utils.seed_data_in_redis")
 
         data = get_annual_limit_notifications_v2(sample_service.id)
 
         assert data == existing_counts
-        mock_acquire.assert_called_once_with(sample_service.id, ttl=300, blocking_timeout=5)
+        mock_enqueue.assert_called_once_with(sample_service.id)
         mock_seed.assert_not_called()
 
     def test_get_annual_limit_notifications_v2_seeds_inline_when_lock_held_and_fiscal_counts_missing(
@@ -160,31 +220,28 @@ class TestAnnualLimitUtils:
         mock_acquire.assert_called_once_with(sample_service.id, ttl=300, blocking_timeout=5)
         mock_seed.assert_called_once_with(sample_service.id)
 
-    def test_get_annual_limit_notifications_v3_fills_missing_fields_when_lock_held_and_redis_partial(
-        self, client, mocker, sample_service
-    ):
+    def test_get_annual_limit_notifications_v3_fills_missing_fields_when_redis_partial(self, client, mocker, sample_service):
         mocker.patch("app.annual_limit_client.was_seeded_today", return_value=False)
-        mocker.patch("app.annual_limit_client.acquire_seeding_lock", return_value=None)
-        mocker.patch("app.annual_limit_client.has_fiscal_year_counts", return_value=False)
         mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value={"email_delivered_today": 4})
+        mock_enqueue = mocker.patch("app.annual_limit_utils.enqueue_annual_limit_seed", return_value=True)
         mock_seed = mocker.patch("app.annual_limit_utils.seed_data_in_redis")
 
         data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
 
-        assert did_we_seed is False
+        assert did_we_seed is True
         assert data["email_delivered_today"] == 4
         assert data[TOTAL_EMAIL_FISCAL_YEAR_TO_YESTERDAY] == 0
         assert set(data.keys()) == set(NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS)
+        mock_enqueue.assert_called_once_with(sample_service.id)
         mock_seed.assert_not_called()
 
-    def test_get_annual_limit_notifications_v3_handles_redis_error_on_lock_acquire(self, client, mocker, sample_service):
-        mocker.patch("app.annual_limit_client.was_seeded_today", return_value=False)
+    def test_run_annual_limit_seed_handles_redis_error_on_lock_acquire(self, client, mocker, sample_service):
         mocker.patch("app.annual_limit_client.acquire_seeding_lock", side_effect=RedisError("connection refused"))
         mock_release = mocker.patch("app.annual_limit_client.release_seeding_lock")
         mock_seed = mocker.patch("app.annual_limit_utils.seed_data_in_redis")
         mock_log_error = mocker.patch("app.annual_limit_utils.current_app.logger.error")
 
-        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+        data, did_we_seed = run_annual_limit_seed(sample_service.id)
 
         assert did_we_seed is False
         assert set(data.keys()) == set(NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS)
@@ -194,17 +251,17 @@ class TestAnnualLimitUtils:
         mock_log_error.assert_called_once()
         assert str(sample_service.id) in mock_log_error.call_args[0][0]
 
-    def test_get_annual_limit_notifications_v3_double_checks_seeded_after_acquiring_lock(self, client, mocker, sample_service):
+    def test_run_annual_limit_seed_double_checks_seeded_after_acquiring_lock(self, client, mocker, sample_service):
         fake_lock = mocker.Mock()
         existing_counts = {field: 7 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
-        # First check (outer): False; second check (under lock): True
-        mocker.patch("app.annual_limit_client.was_seeded_today", side_effect=[False, True])
+        mocker.patch("app.annual_limit_client.was_seeded_today", return_value=True)
+        mocker.patch("app.annual_limit_client.has_fiscal_year_counts", return_value=True)
         mocker.patch("app.annual_limit_client.acquire_seeding_lock", return_value=fake_lock)
         mock_release = mocker.patch("app.annual_limit_client.release_seeding_lock", return_value=True)
         mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value=existing_counts)
         mock_seed = mocker.patch("app.annual_limit_utils.seed_data_in_redis")
 
-        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+        data, did_we_seed = run_annual_limit_seed(sample_service.id)
 
         assert data == existing_counts
         assert did_we_seed is False
@@ -219,6 +276,6 @@ class TestAnnualLimitUtils:
         mocker.patch("app.annual_limit_utils.seed_data_in_redis", side_effect=RuntimeError("db timeout"))
 
         with pytest.raises(RuntimeError, match="db timeout"):
-            get_annual_limit_notifications_v3(sample_service.id)
+            run_annual_limit_seed(sample_service.id)
 
         mock_release.assert_called_once_with(fake_lock)

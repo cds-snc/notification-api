@@ -14,6 +14,7 @@ from notifications_utils.decorators import requires_feature
 from redis.exceptions import RedisError
 
 from app import annual_limit_client
+from app.config import QueueNames
 from app.dao.fact_notification_status_dao import (
     fetch_billable_units_for_service_for_day,
     fetch_billable_units_totals_for_service_by_fiscal_year,
@@ -26,6 +27,7 @@ from app.utils import (
     prepare_billable_units_counts_for_seeding,
     prepare_notification_counts_for_seeding,
 )
+from celery.exceptions import SoftTimeLimitExceeded
 
 
 def seed_data_in_redis(service_id: UUID) -> dict:
@@ -79,6 +81,72 @@ def seed_data_in_redis(service_id: UUID) -> dict:
         annual_limit_client.set_seeded_at(service_id)
 
     return data
+
+
+def _try_mark_seed_queued(service_id: UUID) -> bool:
+    queued_ttl = current_app.config["ANNUAL_LIMIT_SEED_QUEUED_TTL_SECONDS"]
+    try:
+        return annual_limit_client.mark_seed_queued(service_id, ttl=queued_ttl)
+    except RedisError as e:
+        current_app.logger.error(f"[alimit-error] Failed to set seed-queued marker for service {service_id}: {e}")
+        return False
+
+
+def _clear_seed_queued(service_id: UUID) -> None:
+    try:
+        annual_limit_client.clear_seed_queued(service_id)
+    except RedisError as e:
+        current_app.logger.warning(f"[alimit-error] Failed to clear seed-queued marker for service {service_id}: {e}")
+
+
+def enqueue_annual_limit_seed(service_id: UUID) -> bool:
+    """Enqueue an async annual-limit seed task, deduplicated per service via Redis SET NX EX."""
+    if not _try_mark_seed_queued(service_id):
+        current_app.logger.info(f"[alimit-debug] Annual limit seed already queued for service {service_id}; skipping enqueue.")
+        return False
+
+    from app.celery.tasks import seed_annual_limit_in_redis
+
+    soft_time_limit = current_app.config["ANNUAL_LIMIT_SEED_SOFT_TIME_LIMIT_SECONDS"]
+    time_limit = current_app.config["ANNUAL_LIMIT_SEED_TIME_LIMIT_SECONDS"]
+    try:
+        seed_annual_limit_in_redis.apply_async(
+            args=[str(service_id)],
+            queue=QueueNames.PERIODIC,
+            soft_time_limit=soft_time_limit,
+            time_limit=time_limit,
+        )
+        current_app.logger.info(f"[alimit-debug] Enqueued async annual limit seed for service {service_id}.")
+        return True
+    except Exception as e:
+        _clear_seed_queued(service_id)
+        current_app.logger.error(f"[alimit-error] Failed to enqueue annual limit seed for service {service_id}: {e}")
+        return False
+
+
+def run_annual_limit_seed(service_id: UUID) -> Tuple[dict, bool]:
+    """Execute annual-limit seeding under the per-service Redis lock (called by the async Celery task)."""
+    timed_out = False
+    try:
+        data, did_seed = _seed_data_with_lock(
+            service_id,
+            lambda: annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id),
+        )
+        if data is not None:
+            return (data, did_seed)
+        existing = annual_limit_client.get_all_notification_counts(service_id)
+        return (_overlay_default_counts(existing), False)
+    except RedisError:
+        return (_overlay_default_counts(None), False)
+    except SoftTimeLimitExceeded as e:
+        timed_out = True
+        current_app.logger.error(f"[alimit-error] Annual limit seeding timed out for service {service_id}: {e}")
+        raise
+    finally:
+        # Leave seed-queued intact on timeout so its TTL acts as a cooldown instead of
+        # immediately re-enqueueing a persistently slow service on the next receipt.
+        if not timed_out:
+            _clear_seed_queued(service_id)
 
 
 def _overlay_default_counts(existing: Optional[dict]) -> dict:
@@ -158,63 +226,38 @@ def _seed_or_fallback_for_v2(service_id: UUID, is_seeded_fn: Callable[[], bool])
     return (seed_data_in_redis(service_id), True)
 
 
-def _seed_or_fallback_for_v3(service_id: UUID, is_seeded_fn: Callable[[], bool]) -> Tuple[dict, bool]:
-    """Run non-blocking locked seeding for v3 receipt callers, returning existing counts if skipped."""
-    try:
-        data, did_seed = _seed_data_with_lock(service_id, is_seeded_fn)
-    except RedisError:
-        return (_overlay_default_counts(None), False)
-
-    if data is not None:
-        return (data, did_seed)
-
-    existing = annual_limit_client.get_all_notification_counts(service_id)
-    # Return did_seed=False so receipt callers stay non-blocking; any drift during the
-    # brief rollover seed window is bounded and reconciled by the nightly rollup.
-    return (_overlay_default_counts(existing), False)
-
-
 @requires_feature("REDIS_ENABLED")
 def get_annual_limit_notifications_v2(service_id: UUID) -> dict:
-    if not annual_limit_client.was_seeded_today(service_id):
-        data, _ = _seed_or_fallback_for_v2(service_id, lambda: annual_limit_client.was_seeded_today(service_id))
-        return data
-    else:
-        annual_data = annual_limit_client.get_all_notification_counts(service_id)
-        if annual_limit_client.has_fiscal_year_counts(service_id):
-            return annual_data
-        else:
-            data, did_seed = _seed_or_fallback_for_v2(
-                service_id,
-                lambda: annual_limit_client.has_fiscal_year_counts(service_id),
-            )
-            if did_seed:
-                current_app.logger.info(
-                    f"Service {service_id} missing seed data. "
-                    f"Original Data in redis: {annual_data}. "
-                    f"New Data in redis: {data}."
-                )
-            return data
+    if annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id):
+        return annual_limit_client.get_all_notification_counts(service_id)
+
+    if annual_limit_client.has_fiscal_year_counts(service_id):
+        # Serve existing (slightly stale) fiscal counts immediately and refresh asynchronously off the HTTP path.
+        enqueue_annual_limit_seed(service_id)
+        existing = annual_limit_client.get_all_notification_counts(service_id)
+        return _overlay_default_counts(existing)
+
+    # Fiscal counts are missing from Redis (e.g. after the 05:30 UTC wipe, partial hash, or first-ever request);
+    # wait briefly for any in-flight seed, then seed inline if still missing so annual-limit enforcement never
+    # evaluates against zero fiscal totals.
+    data, _ = _seed_or_fallback_for_v2(
+        service_id,
+        lambda: annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id),
+    )
+    return data
 
 
 @requires_feature("REDIS_ENABLED")
 def get_annual_limit_notifications_v3(service_id: UUID) -> Tuple[dict, bool]:
-    if not annual_limit_client.was_seeded_today(service_id):
-        return _seed_or_fallback_for_v3(service_id, lambda: annual_limit_client.was_seeded_today(service_id))
-    else:
+    if annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id):
         annual_data = annual_limit_client.get_all_notification_counts(service_id)
-        if annual_limit_client.has_fiscal_year_counts(service_id):
-            current_app.logger.info(f"[alimit-debug] service {service_id} was seeded. annual_data: {annual_data}")
-            return (annual_data, False)
-        else:
-            data, did_seed = _seed_or_fallback_for_v3(
-                service_id,
-                lambda: annual_limit_client.has_fiscal_year_counts(service_id),
-            )
-            if did_seed:
-                current_app.logger.info(
-                    f"[alimit-debug] Service {service_id} missing seed data. "
-                    f"Original Data in redis: {annual_data}. "
-                    f"New Data in redis: {data}."
-                )
-            return (data, did_seed)
+        current_app.logger.info(f"[alimit-debug] service {service_id} was seeded. annual_data: {annual_data}")
+        return (annual_data, False)
+
+    # Receipt callers already committed the notification's status to Postgres before calling this helper.
+    # Enqueue the seed asynchronously and return did_we_seed=True so the receipt skips HINCRBY while the
+    # seed is pending. Any receipts committing during the seed's query-to-write window before seeded_at is
+    # written will not be incremented, which is bounded and reconciled by the 05:30 UTC nightly rollup.
+    enqueue_annual_limit_seed(service_id)
+    existing = annual_limit_client.get_all_notification_counts(service_id)
+    return (_overlay_default_counts(existing), True)
