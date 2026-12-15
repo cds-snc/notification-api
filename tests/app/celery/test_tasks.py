@@ -245,6 +245,7 @@ class TestBatchSaving:
         deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
         acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
         retry = mocker.patch.object(save_task, "retry")
+        existing_ids = mocker.patch("app.celery.tasks.get_existing_notification_ids", wraps=tasks.get_existing_notification_ids)
         receipt = uuid.uuid4() if from_redis else None
         service_id = None if from_redis else str(service.id)
 
@@ -254,9 +255,25 @@ class TestBatchSaving:
         assert [call.args[0][0] for call in deliver.call_args_list] == [item["id"] for item in notifications]
         retry.assert_not_called()
         if from_redis:
+            existing_ids.assert_called_once_with([item["id"] for item in notifications])
             acknowledge.assert_called_once_with(template_type, template.process_type, receipt)
         else:
+            existing_ids.assert_not_called()
             acknowledge.assert_not_called()
+
+    def test_existing_id_lookup_chunks_large_batches(self, mocker):
+        notification_ids = [str(uuid.uuid4()) for _ in range(501)]
+        signed = [signer_notification.sign({"id": notification_id}) for notification_id in notification_ids]
+        existing_ids = mocker.patch(
+            "app.celery.tasks.get_existing_notification_ids",
+            side_effect=lambda ids: {ids[0]},
+        )
+
+        verified, found = tasks._verified_batch_inputs(signed, check_existing=True)
+
+        assert len(verified) == 501
+        assert [call.args[0] for call in existing_ids.call_args_list] == [notification_ids[:500], notification_ids[500:]]
+        assert found == {notification_ids[0], notification_ids[500]}
 
     @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
     def test_all_failed_items_are_handed_off_before_receipt_is_acknowledged(self, template_type, save_task, mocker):
@@ -701,21 +718,11 @@ class TestBatchSaving:
         signed = signer_notification.sign(notification)
         deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
         acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
-        get_notification = tasks.get_notification_by_id
-        preflight_reads = 0
-
-        def stale_preflight(notification_id):
-            nonlocal preflight_reads
-            preflight_reads += 1
-            if preflight_reads <= 2:
-                return None
-            return get_notification(notification_id)
-
-        mocker.patch("app.celery.tasks.get_notification_by_id", side_effect=stale_preflight)
+        preflight = mocker.patch("app.celery.tasks.get_existing_notification_ids", return_value=set())
         save_task(None, [signed], uuid.uuid4())
         save_task(None, [signed], uuid.uuid4())
 
-        assert preflight_reads >= 3
+        assert preflight.call_count == 2
         assert str(Notification.query.one().id) == notification["id"]
         assert [call.args[0][0] for call in deliver.call_args_list] == [notification["id"]]
         assert acknowledge.call_count == 2
@@ -1035,7 +1042,7 @@ class TestBatchSaving:
         mock_persist_notifications = mocker.patch(
             "app.celery.tasks.persist_notifications", side_effect=IntegrityError(None, None, None)
         )
-        mock_get_notification = mocker.patch("app.celery.tasks.get_notification_by_id", return_value=notification1)
+        mock_existing_ids = mocker.patch("app.celery.tasks.get_existing_notification_ids", return_value={notification1["id"]})
         mock_save_sms = mocker.patch("app.celery.tasks.save_smss.apply_async")
         mock_acknowldege = mocker.patch("app.sms_normal.acknowledge")
 
@@ -1050,7 +1057,7 @@ class TestBatchSaving:
 
         mock_deliver_sms.assert_not_called()
         mock_persist_notifications.assert_not_called()
-        mock_get_notification.assert_called_once_with(notification1["id"])
+        mock_existing_ids.assert_called_once_with([notification1["id"]])
         mock_save_sms.assert_not_called()
         mock_acknowldege.assert_called_once_with(receipt)
 
@@ -1067,7 +1074,7 @@ class TestBatchSaving:
         mock_persist_notifications = mocker.patch(
             "app.celery.tasks.persist_notifications", side_effect=IntegrityError(None, None, None)
         )
-        mock_get_notification = mocker.patch("app.celery.tasks.get_notification_by_id", return_value=notification1)
+        mock_existing_ids = mocker.patch("app.celery.tasks.get_existing_notification_ids", return_value={notification1["id"]})
         mock_save_email = mocker.patch("app.celery.tasks.save_emails.apply_async")
         mock_acknowldege = mocker.patch("app.email_normal.acknowledge")
 
@@ -1082,7 +1089,7 @@ class TestBatchSaving:
 
         mock_deliver_email.assert_not_called()
         mock_persist_notifications.assert_not_called()
-        mock_get_notification.assert_called_once_with(notification1["id"])
+        mock_existing_ids.assert_called_once_with([notification1["id"]])
         mock_save_email.assert_not_called()
         mock_acknowldege.assert_called_once_with(receipt)
 

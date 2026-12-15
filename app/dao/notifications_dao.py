@@ -365,6 +365,14 @@ def get_notification_by_id(notification_id, service_id=None, _raise=False) -> No
 
 
 @statsd(namespace="dao")
+def get_existing_notification_ids(notification_ids: list[str]) -> set[str]:
+    return {
+        str(notification_id)
+        for (notification_id,) in db.on_reader().query(Notification.id).filter(Notification.id.in_(notification_ids)).all()
+    }
+
+
+@statsd(namespace="dao")
 def get_notification_with_template(notification_id: str) -> Notification | None:
     return (
         db.on_reader()

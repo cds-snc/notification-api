@@ -52,6 +52,7 @@ from app.dao.notifications_dao import (
     dao_create_notification,
     dao_get_last_notification_added_for_job_id,
     dao_get_notification_history_by_reference,
+    get_existing_notification_ids,
     get_latest_sent_notification_for_job,
     get_notification_by_id,
     get_notification_row_count_for_job,
@@ -391,6 +392,25 @@ def _finish_failed_handoffs(
     raise RuntimeError(f"{len(unsubmitted)} {notification_type} retry handoffs exhausted parent retries")
 
 
+def _verified_batch_inputs(
+    signed_notifications: List[SignedNotification], check_existing: bool
+) -> tuple[list[tuple[SignedNotification, dict[str, Any]]], set[str]]:
+    verified = []
+    for signed_notification in signed_notifications:
+        try:
+            verified.append((signed_notification, signer_notification.verify(signed_notification)))
+        except BadSignature:
+            current_app.logger.exception(f"Invalid signature for signed_notification {signed_notification}")
+            raise
+
+    existing_ids: set[str] = set()
+    if check_existing:
+        notification_ids = [payload["id"] for _, payload in verified if payload.get("id")]
+        for ids_chunk in chunked(notification_ids, 500):
+            existing_ids.update(get_existing_notification_ids(ids_chunk))
+    return verified, existing_ids
+
+
 @notify_celery.task(bind=True, name="save-smss", max_retries=5, default_retry_delay=300)
 @statsd(namespace="tasks")
 def save_smss(
@@ -414,15 +434,13 @@ def save_smss(
     persisted = False
     signed_and_verified: list[tuple[SignedNotification, VerifiedNotification]] = []
     failed_notifications: list[tuple[SignedNotification, Optional[str]]] = []
-    for signed_notification in signed_notifications:
-        try:
-            _notification = signer_notification.verify(signed_notification)
-        except BadSignature:
-            current_app.logger.exception(f"Invalid signature for signed_notification {signed_notification}")
-            raise
+    verified_inputs, existing_ids = _verified_batch_inputs(
+        signed_notifications, bool(receipt or retry_mode or self.request.retries)
+    )
+    for signed_notification, _notification in verified_inputs:
         service_id = _notification.get("service_id", service_id)  # take it it out of the notification if it's there
         notification_id = _notification.get("id", create_uuid())
-        if (receipt or retry_mode or self.request.retries) and get_notification_by_id(notification_id):
+        if notification_id in existing_ids:
             continue
 
         # This prep work (lookups, reply-to resolution) previously ran unguarded: any exception here
@@ -563,15 +581,13 @@ def save_emails(
     # temporarily cache services so we don't get them more than once each batch
     service_id_map = {}
 
-    for signed_notification in signed_notifications:
-        try:
-            _notification = signer_notification.verify(signed_notification)
-        except BadSignature:
-            current_app.logger.exception(f"Invalid signature for signed_notification {signed_notification}")
-            raise
+    verified_inputs, existing_ids = _verified_batch_inputs(
+        signed_notifications, bool(receipt or retry_mode or self.request.retries)
+    )
+    for signed_notification, _notification in verified_inputs:
         service_id = _notification.get("service_id", _service_id)  # take it it out of the notification if it's there
         notification_id = _notification.get("id", create_uuid())
-        if (receipt or retry_mode or self.request.retries) and get_notification_by_id(notification_id):
+        if notification_id in existing_ids:
             continue
 
         # This prep work (lookups, reply-to resolution) previously ran unguarded: any exception here
