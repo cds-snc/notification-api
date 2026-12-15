@@ -344,6 +344,8 @@ def _record_terminal_batch_failure(
                     template_version=template.version,
                     notification_type=notification_type,
                     key_type=payload.get("key_type", KEY_TYPE_NORMAL),
+                    api_key_id=payload.get("api_key"),
+                    client_reference=payload.get("client_reference"),
                     job_id=payload.get("job"),
                     job_row_number=payload.get("row_number"),
                     created_at=datetime.utcnow(),

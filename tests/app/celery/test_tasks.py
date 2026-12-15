@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from tests.app import load_example_csv
 from tests.app.conftest import create_sample_service, create_sample_template
 from tests.app.db import (
+    create_api_key,
     create_inbound_sms,
     create_job,
     create_notification,
@@ -538,12 +539,17 @@ class TestBatchSaving:
         deliver.assert_called_once()
 
     @pytest.mark.parametrize("template_type", [SMS_TYPE, EMAIL_TYPE])
-    def test_exhausted_retry_records_technical_failure_when_template_exists(self, template_type, mocker):
+    @pytest.mark.parametrize("with_metadata", [False, True])
+    def test_exhausted_retry_records_technical_failure_when_template_exists(self, template_type, with_metadata, mocker):
         service = create_service()
         template = create_template(service=service, template_type=template_type)
+        api_key = create_api_key(service) if with_metadata else None
+        client_reference = "original-reference" if with_metadata else None
         notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
         notification["id"] = str(uuid.uuid4())
         notification["sender_id"] = str(uuid.uuid4())
+        notification["api_key"] = str(api_key.id) if api_key else None
+        notification["client_reference"] = client_reference
         signed = signer_notification.sign(notification)
         lookup = "dao_get_service_sms_senders_by_id" if template_type == SMS_TYPE else "dao_get_reply_to_by_id"
         mocker.patch(f"app.celery.tasks.{lookup}", side_effect=LookupError("sender unavailable"))
@@ -556,6 +562,8 @@ class TestBatchSaving:
         saved = Notification.query.one()
         assert str(saved.id) == notification["id"]
         assert saved.status == "technical-failure"
+        assert saved.api_key_id == (api_key.id if api_key else None)
+        assert saved.client_reference == client_reference
         deliver.assert_not_called()
 
     @pytest.mark.parametrize("template_type", [SMS_TYPE, EMAIL_TYPE])
