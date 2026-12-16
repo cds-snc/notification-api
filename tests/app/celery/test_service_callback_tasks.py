@@ -178,13 +178,9 @@ def test_send_delivery_status_to_service_logs_transport_failure_without_url_deta
     mocked_warning = mocker.patch("app.celery.service_callback_tasks.current_app.logger.warning")
     mocker.patch("app.celery.service_callback_tasks.send_delivery_status_to_service.retry")
 
-    send_delivery_status_to_service(
-        notification.id, signed_status_update=signed_data, service_id=notification.service_id
-    )
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
 
-    transport_log = next(
-        call.args[0] for call in mocked_warning.call_args_list if "transport failure" in call.args[0]
-    )
+    transport_log = next(call.args[0] for call in mocked_warning.call_args_list if "transport failure" in call.args[0])
     assert "send_delivery_status_to_service request failed for notification_id" in transport_log
     assert "safe_https callback transport failure" in transport_log
     assert "https://some.service.gov.uk" in transport_log
@@ -194,9 +190,7 @@ def test_send_delivery_status_to_service_logs_transport_failure_without_url_deta
     assert "something_unique" not in transport_log
 
 
-def test_send_delivery_status_to_service_logs_redirect_without_url_details(
-    notify_db_session, mocker, mock_callback_post
-):
+def test_send_delivery_status_to_service_logs_redirect_without_url_details(notify_db_session, mocker, mock_callback_post):
     callback_api, template = _set_up_test_data("email", "delivery_status")
     callback_api.url = "https://some.service.gov.uk/private/path?marker=private-query"
     notification = save_notification(
@@ -212,9 +206,7 @@ def test_send_delivery_status_to_service_logs_redirect_without_url_details(
     mock_callback_post.side_effect = CallbackHTTPError(307)
     mocked_warning = mocker.patch("app.celery.service_callback_tasks.current_app.logger.warning")
 
-    send_delivery_status_to_service(
-        notification.id, signed_status_update=signed_data, service_id=notification.service_id
-    )
+    send_delivery_status_to_service(notification.id, signed_status_update=signed_data, service_id=notification.service_id)
 
     redirect_log = next(
         call.args[0] for call in mocked_warning.call_args_list if "redirect response not followed" in call.args[0]
