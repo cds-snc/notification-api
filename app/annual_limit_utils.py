@@ -91,46 +91,36 @@ def _overlay_default_counts(existing: Optional[dict]) -> dict:
 def _seed_data_with_lock(
     service_id: UUID,
     is_seeded_fn: Callable[[], bool],
-    seed_inline_if_missing_fiscal: bool = False,
     blocking_timeout: Optional[float] = None,
-) -> Tuple[dict, bool]:
-    """Acquire a per-service seeding lock, re-check if already seeded, and seed once.
+) -> Tuple[Optional[dict], bool]:
+    """Acquire a per-service Redis seeding lock, re-check if already seeded, and seed once.
 
     Returns (data, did_seed):
-      - (seeded_data, True) if this worker ran the seed.
-      - (existing_or_default_data, False) if another worker already seeded, holds the lock, or Redis errored.
+      - (seeded_data, True) if this worker acquired the lock and ran seed_data_in_redis().
+      - (None, False) if another worker holds the lock or already completed seeding.
+
+    Raises:
+      - RedisError if acquiring the seeding lock fails.
     """
     lock_ttl = current_app.config["ANNUAL_LIMIT_SEEDING_LOCK_TTL_SECONDS"]
     try:
         lock = annual_limit_client.acquire_seeding_lock(service_id, ttl=lock_ttl, blocking_timeout=blocking_timeout)
     except RedisError as e:
         current_app.logger.error(f"[alimit-error] Failed to acquire annual limit seeding lock for service {service_id}: {e}")
-        return (_overlay_default_counts(None), False)
+        raise
 
     if lock is None:
         current_app.logger.info(
             f"[alimit-debug] Service {service_id} seeding lock already held by another worker; skipping seed."
         )
-        if not annual_limit_client.has_fiscal_year_counts(service_id) and seed_inline_if_missing_fiscal:
-            # On the v2 annual-limit enforcement path, missing fiscal counts (e.g. after the 05:30 UTC
-            # nightly wipe or a partial hash) would evaluate against zeros and let an over-limit service pass;
-            # seed inline after the brief wait timed out.
-            current_app.logger.warning(
-                f"[alimit-debug] Service {service_id} missing fiscal year counts in Redis after waiting for seeding lock; seeding inline for v2."
-            )
-            data = seed_data_in_redis(service_id)
-            return (data, True)
-        existing = annual_limit_client.get_all_notification_counts(service_id)
-        # Return did_seed=False so receipt callers stay non-blocking; any drift during the
-        # brief rollover seed window is bounded and reconciled by the nightly rollup.
-        return (_overlay_default_counts(existing), False)
+        return (None, False)
 
     try:
         if is_seeded_fn():
             current_app.logger.info(
                 f"[alimit-debug] Service {service_id} was already seeded before lock acquisition; skipping seed."
             )
-            return (_overlay_default_counts(annual_limit_client.get_all_notification_counts(service_id)), False)
+            return (None, False)
 
         current_app.logger.info(f"[alimit-debug] Service {service_id} was not seeded; starting seed.")
         data = seed_data_in_redis(service_id)
@@ -144,27 +134,59 @@ def _seed_data_with_lock(
             )
 
 
+def _seed_or_fallback_for_v2(service_id: UUID, is_seeded_fn: Callable[[], bool]) -> Tuple[dict, bool]:
+    """Run locked seeding for v2 callers, falling back to Redis counts or an inline seed if needed."""
+    blocking_timeout = current_app.config["ANNUAL_LIMIT_SEEDING_LOCK_BLOCKING_TIMEOUT_SECONDS"]
+    try:
+        data, did_seed = _seed_data_with_lock(service_id, is_seeded_fn, blocking_timeout=blocking_timeout)
+    except RedisError:
+        return (_overlay_default_counts(None), False)
+
+    if data is not None:
+        return (data, did_seed)
+
+    if annual_limit_client.has_fiscal_year_counts(service_id):
+        existing = annual_limit_client.get_all_notification_counts(service_id)
+        return (_overlay_default_counts(existing), False)
+
+    # On the v2 annual-limit enforcement path, missing fiscal counts (e.g. after the 05:30 UTC
+    # nightly wipe or a partial hash) would evaluate against zeros and let an over-limit service pass;
+    # seed inline after the brief wait timed out.
+    current_app.logger.warning(
+        f"[alimit-debug] Service {service_id} missing fiscal year counts in Redis after waiting for seeding lock; seeding inline for v2."
+    )
+    return (seed_data_in_redis(service_id), True)
+
+
+def _seed_or_fallback_for_v3(service_id: UUID, is_seeded_fn: Callable[[], bool]) -> Tuple[dict, bool]:
+    """Run non-blocking locked seeding for v3 receipt callers, returning existing counts if skipped."""
+    try:
+        data, did_seed = _seed_data_with_lock(service_id, is_seeded_fn)
+    except RedisError:
+        return (_overlay_default_counts(None), False)
+
+    if data is not None:
+        return (data, did_seed)
+
+    existing = annual_limit_client.get_all_notification_counts(service_id)
+    # Return did_seed=False so receipt callers stay non-blocking; any drift during the
+    # brief rollover seed window is bounded and reconciled by the nightly rollup.
+    return (_overlay_default_counts(existing), False)
+
+
 @requires_feature("REDIS_ENABLED")
 def get_annual_limit_notifications_v2(service_id: UUID) -> dict:
-    blocking_timeout = current_app.config["ANNUAL_LIMIT_SEEDING_LOCK_BLOCKING_TIMEOUT_SECONDS"]
     if not annual_limit_client.was_seeded_today(service_id):
-        data, _ = _seed_data_with_lock(
-            service_id,
-            lambda: annual_limit_client.was_seeded_today(service_id),
-            seed_inline_if_missing_fiscal=True,
-            blocking_timeout=blocking_timeout,
-        )
+        data, _ = _seed_or_fallback_for_v2(service_id, lambda: annual_limit_client.was_seeded_today(service_id))
         return data
     else:
         annual_data = annual_limit_client.get_all_notification_counts(service_id)
         if annual_limit_client.has_fiscal_year_counts(service_id):
             return annual_data
         else:
-            data, did_seed = _seed_data_with_lock(
+            data, did_seed = _seed_or_fallback_for_v2(
                 service_id,
                 lambda: annual_limit_client.has_fiscal_year_counts(service_id),
-                seed_inline_if_missing_fiscal=True,
-                blocking_timeout=blocking_timeout,
             )
             if did_seed:
                 current_app.logger.info(
@@ -178,14 +200,14 @@ def get_annual_limit_notifications_v2(service_id: UUID) -> dict:
 @requires_feature("REDIS_ENABLED")
 def get_annual_limit_notifications_v3(service_id: UUID) -> Tuple[dict, bool]:
     if not annual_limit_client.was_seeded_today(service_id):
-        return _seed_data_with_lock(service_id, lambda: annual_limit_client.was_seeded_today(service_id))
+        return _seed_or_fallback_for_v3(service_id, lambda: annual_limit_client.was_seeded_today(service_id))
     else:
         annual_data = annual_limit_client.get_all_notification_counts(service_id)
         if annual_limit_client.has_fiscal_year_counts(service_id):
             current_app.logger.info(f"[alimit-debug] service {service_id} was seeded. annual_data: {annual_data}")
             return (annual_data, False)
         else:
-            data, did_seed = _seed_data_with_lock(
+            data, did_seed = _seed_or_fallback_for_v3(
                 service_id,
                 lambda: annual_limit_client.has_fiscal_year_counts(service_id),
             )
