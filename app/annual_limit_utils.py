@@ -10,7 +10,6 @@ from notifications_utils.clients.redis.annual_limit import (
     TOTAL_SMS_BILLABLE_UNITS_FISCAL_YEAR_TO_YESTERDAY,
     TOTAL_SMS_FISCAL_YEAR_TO_YESTERDAY,
 )
-from notifications_utils.decorators import requires_feature
 from redis.exceptions import RedisError
 
 from app import annual_limit_client, notify_celery
@@ -110,8 +109,9 @@ def enqueue_annual_limit_seed(service_id: UUID) -> bool:
     soft_time_limit = current_app.config["ANNUAL_LIMIT_SEED_SOFT_TIME_LIMIT_SECONDS"]
     time_limit = current_app.config["ANNUAL_LIMIT_SEED_TIME_LIMIT_SECONDS"]
     try:
-        seed_annual_limit_in_redis.apply_async(
-            (str(service_id),),
+        notify_celery.send_task(
+            "seed-annual-limit-in-redis",
+            args=[str(service_id)],
             queue=QueueNames.PERIODIC,
             soft_time_limit=soft_time_limit,
             time_limit=time_limit,
@@ -122,12 +122,6 @@ def enqueue_annual_limit_seed(service_id: UUID) -> bool:
         _clear_seed_queued(service_id)
         current_app.logger.error(f"[alimit-error] Failed to enqueue annual limit seed for service {service_id}: {e}")
         return False
-
-
-@notify_celery.task(name="seed-annual-limit-in-redis", max_retries=0, soft_time_limit=240, time_limit=270)
-def seed_annual_limit_in_redis(service_id: str):
-    """Asynchronously seed annual limit notification counts for a service in Redis."""
-    run_annual_limit_seed(UUID(service_id))
 
 
 def run_annual_limit_seed(service_id: UUID) -> Tuple[dict, bool]:
@@ -232,7 +226,6 @@ def _seed_or_fallback_for_v2(service_id: UUID, is_seeded_fn: Callable[[], bool])
     return (seed_data_in_redis(service_id), True)
 
 
-@requires_feature("REDIS_ENABLED")
 def get_annual_limit_notifications_v2(service_id: UUID) -> dict:
     if annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id):
         return annual_limit_client.get_all_notification_counts(service_id)
@@ -253,7 +246,6 @@ def get_annual_limit_notifications_v2(service_id: UUID) -> dict:
     return data
 
 
-@requires_feature("REDIS_ENABLED")
 def get_annual_limit_notifications_v3(service_id: UUID) -> Tuple[dict, bool]:
     if annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id):
         annual_data = annual_limit_client.get_all_notification_counts(service_id)
