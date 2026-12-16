@@ -38,7 +38,9 @@ def record_nightly_rollup_completed(rollup_date: date) -> None:
             if rollup_date <= date.fromisoformat(existing):
                 return
         except ValueError:
-            pass
+            current_app.logger.warning(
+                f"[alimit-error] Invalid nightly rollup marker {existing!r}; overwriting with {rollup_date.isoformat()}."
+            )
     redis_store.set(LAST_NIGHTLY_ROLLUP_KEY, rollup_date.strftime("%Y-%m-%d"))
 
 
