@@ -33,6 +33,7 @@ from tests.conftest import set_config_values
 from app import (
     DATETIME_FORMAT,
     bounce_rate_client,
+    db,
     redis_store,
     signer_notification,
     signer_personalisation,
@@ -3021,17 +3022,46 @@ class TestSendInboundSmsToService:
 
 
 class TestProcessIncompleteJob:
-    @pytest.mark.parametrize("saved_rows", [[0, 2], [0, 0, 2]])
-    def test_incomplete_job_does_not_skip_missing_row_before_later_saved_row(self, mocker, sample_template, saved_rows):
-        job = create_job(template=sample_template, notification_count=3, job_status=JOB_STATUS_ERROR)
+    @pytest.mark.parametrize("saved_rows", [[0, 2], [0, 0, 2], [0, *range(2, 10)]])
+    @pytest.mark.parametrize(
+        "template_fixture,csv_name,save_task",
+        [("sample_template", "multiple_sms", "save_smss"), ("sample_email_template", "multiple_email", "save_emails")],
+    )
+    def test_gap_is_reported_without_blocking_tail(self, mocker, request, template_fixture, csv_name, save_task, saved_rows):
+        template = request.getfixturevalue(template_fixture)
+        job = create_job(template=template, notification_count=10, job_status=JOB_STATUS_ERROR)
         for row_number in saved_rows:
-            save_notification(create_notification(sample_template, job, row_number))
-        save_sms = mocker.patch("app.celery.tasks.save_smss.apply_async")
+            save_notification(create_notification(template, job, row_number))
+        mocker.patch("app.celery.tasks.s3.get_job_from_s3", return_value=load_example_csv(csv_name))
+        save = mocker.patch(f"app.celery.tasks.{save_task}.apply_async")
+        alert = mocker.patch.object(current_app.logger, "error")
 
-        with pytest.raises(ValueError, match="missing notification"):
-            process_incomplete_job(str(job.id))
+        process_incomplete_job(str(job.id))
 
-        save_sms.assert_not_called()
+        assert str(job.id) in alert.call_args.args[0]
+        assert "missing=1," in alert.call_args.args[0]
+        queued = [signer_notification.verify(item)["row_number"] for batch in save.call_args_list for item in batch.args[0][1]]
+        assert queued == list(range(max(saved_rows) + 1, 10))
+
+    def test_missing_job_does_not_block_next_job(self, mocker, sample_template, fake_uuid):
+        job = create_job(template=sample_template, job_status=JOB_STATUS_ERROR)
+        resume = mocker.patch("app.celery.tasks.process_incomplete_job")
+
+        with pytest.raises(RuntimeError, match=str(fake_uuid)):
+            process_incomplete_jobs([str(fake_uuid), str(job.id)])
+
+        resume.assert_called_once_with(str(job.id))
+
+    def test_failed_recovery_does_not_block_next_job(self, mocker, sample_template):
+        ids = [str(create_job(template=sample_template, job_status=JOB_STATUS_ERROR).id) for _ in range(2)]
+        resume = mocker.patch("app.celery.tasks.process_incomplete_job", side_effect=[SQLAlchemyError(), None])
+        rollback = mocker.spy(db.session, "rollback")
+
+        with pytest.raises(RuntimeError, match=ids[0]):
+            process_incomplete_jobs(ids)
+
+        rollback.assert_called_once()
+        assert resume.call_args_list == [call(ids[0]), call(ids[1])]
 
     def test_process_incomplete_job_sms(self, mocker, sample_template):
         mocker.patch(

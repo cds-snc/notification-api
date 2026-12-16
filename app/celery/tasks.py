@@ -22,6 +22,7 @@ from app import (
     DATETIME_FORMAT,
     bounce_rate_client,
     create_uuid,
+    db,
     email_bulk,
     email_normal,
     email_priority,
@@ -50,12 +51,11 @@ from app.dao.inbound_sms_dao import dao_get_inbound_sms_by_id
 from app.dao.jobs_dao import dao_get_in_progress_jobs, dao_get_job_by_id, dao_update_job
 from app.dao.notifications_dao import (
     dao_create_notification,
-    dao_get_last_notification_added_for_job_id,
     dao_get_notification_history_by_reference,
     get_existing_notification_ids,
+    get_job_row_progress,
     get_latest_sent_notification_for_job,
     get_notification_by_id,
-    get_notification_row_count_for_job,
     total_hard_bounces_grouped_by_hour,
     total_notifications_grouped_by_hour,
 )
@@ -948,33 +948,37 @@ def send_inbound_sms_to_service(self, inbound_sms_id, service_id):
 @notify_celery.task(name="process-incomplete-jobs")
 @statsd(namespace="tasks")
 def process_incomplete_jobs(job_ids):
-    jobs = [dao_get_job_by_id(job_id) for job_id in job_ids]
-
-    # reset the processing start time so that the check_job_status scheduled task doesn't pick this job up again
-    for job in jobs:
-        job.processing_started = datetime.utcnow()
-        dao_update_job(job)
-
     current_app.logger.info("Resuming Job(s) {}".format(job_ids))
+    failed_job_ids = []
     for job_id in job_ids:
-        process_incomplete_job(job_id)
+        try:
+            job = dao_get_job_by_id(job_id)
+            job.processing_started = datetime.utcnow()
+            dao_update_job(job)
+            process_incomplete_job(job_id)
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception(f"Failed to resume job {job_id}")
+            failed_job_ids.append(job_id)
+
+    if failed_job_ids:
+        raise RuntimeError(f"Failed to resume jobs: {failed_job_ids}")
 
 
 def process_incomplete_job(job_id):
     job = dao_get_job_by_id(job_id)
 
-    last_notification_added = dao_get_last_notification_added_for_job_id(job_id)
-
-    if last_notification_added:
-        resume_from_row = last_notification_added.job_row_number + 1
-        saved_row_count = get_notification_row_count_for_job(job.service_id, job.id)
-        if saved_row_count != resume_from_row:
-            raise ValueError(
-                f"Job {job_id} has a missing notification before row {resume_from_row}; "
-                "automatic tail-only recovery would skip it"
-            )
-    else:
-        resume_from_row = 0  # no rows have been added yet, resume from row 0
+    last_row, saved_row_count = get_job_row_progress(job.service_id, job.id)
+    resume_from_row = last_row + 1 if last_row is not None else 0
+    missing_count = resume_from_row - saved_row_count
+    if missing_count > 0:
+        # Earlier rows may still be retrying; replaying them with new IDs risks duplicate sends.
+        current_app.logger.error(
+            f"CSV gap in job {job_id} (service={job.service_id}, expected={job.notification_count}, "
+            f"saved={saved_row_count}, missing={missing_count}, resume_from_row={resume_from_row}); "
+            "resuming the tail only, manual investigation required"
+        )
+        statsd_client.incr("job.recovery.missing-rows", count=missing_count)
 
     current_app.logger.info("Resuming job {} from row {}".format(job_id, resume_from_row))
 

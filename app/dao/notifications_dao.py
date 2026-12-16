@@ -334,11 +334,11 @@ def get_notification_count_for_job(service_id, job_id):
 
 
 @statsd(namespace="dao")
-def get_notification_row_count_for_job(service_id, job_id):
+def get_job_row_progress(service_id, job_id):
     return (
-        db.session.query(func.count(func.distinct(Notification.job_row_number)))
+        db.session.query(func.max(Notification.job_row_number), func.count(func.distinct(Notification.job_row_number)))
         .filter(Notification.service_id == service_id, Notification.job_id == job_id)
-        .scalar()
+        .one()
     )
 
 
