@@ -152,7 +152,7 @@ def test_send_delivery_status_to_service_does_not_retry_policy_failure(notify_db
     mocked_suspend.assert_called_once()
     policy_log = next(call.args[0] for call in mocked_warning.call_args_list if "policy rejected" in call.args[0])
     assert policy_log.startswith("send_delivery_status_to_service safe_https")
-    assert "https://some.service.gov.uk" in policy_log
+    assert policy_log.partition("origin: ")[2].partition(", service:")[0] == "https://some.service.gov.uk"
     assert "unsafe_address" in policy_log
     assert "private/path" not in policy_log
     assert "private-query" not in policy_log
@@ -183,7 +183,7 @@ def test_send_delivery_status_to_service_logs_transport_failure_without_url_deta
     transport_log = next(call.args[0] for call in mocked_warning.call_args_list if "transport failure" in call.args[0])
     assert "send_delivery_status_to_service request failed for notification_id" in transport_log
     assert "safe_https callback transport failure" in transport_log
-    assert "https://some.service.gov.uk" in transport_log
+    assert transport_log.partition(" to ")[2].partition(" service:")[0] == "https://some.service.gov.uk"
     assert "connection_failed" in transport_log
     assert "private/path" not in transport_log
     assert "private-query" not in transport_log
@@ -212,7 +212,7 @@ def test_send_delivery_status_to_service_logs_redirect_without_url_details(notif
         call.args[0] for call in mocked_warning.call_args_list if "redirect response not followed" in call.args[0]
     )
     assert "send_delivery_status_to_service request failed for notification_id" in redirect_log
-    assert "https://some.service.gov.uk" in redirect_log
+    assert redirect_log.partition(" to ")[2].partition(" service:")[0] == "https://some.service.gov.uk"
     assert "safe_https" in redirect_log
     assert "307" in redirect_log
     assert "private/path" not in redirect_log
