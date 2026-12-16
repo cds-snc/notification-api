@@ -110,9 +110,8 @@ def enqueue_annual_limit_seed(service_id: UUID) -> bool:
     soft_time_limit = current_app.config["ANNUAL_LIMIT_SEED_SOFT_TIME_LIMIT_SECONDS"]
     time_limit = current_app.config["ANNUAL_LIMIT_SEED_TIME_LIMIT_SECONDS"]
     try:
-        notify_celery.send_task(
-            "seed-annual-limit-in-redis",
-            args=[str(service_id)],
+        seed_annual_limit_in_redis.apply_async(
+            (str(service_id),),
             queue=QueueNames.PERIODIC,
             soft_time_limit=soft_time_limit,
             time_limit=time_limit,
@@ -123,6 +122,12 @@ def enqueue_annual_limit_seed(service_id: UUID) -> bool:
         _clear_seed_queued(service_id)
         current_app.logger.error(f"[alimit-error] Failed to enqueue annual limit seed for service {service_id}: {e}")
         return False
+
+
+@notify_celery.task(name="seed-annual-limit-in-redis", max_retries=0, soft_time_limit=240, time_limit=270)
+def seed_annual_limit_in_redis(service_id: str):
+    """Asynchronously seed annual limit notification counts for a service in Redis."""
+    run_annual_limit_seed(UUID(service_id))
 
 
 def run_annual_limit_seed(service_id: UUID) -> Tuple[dict, bool]:

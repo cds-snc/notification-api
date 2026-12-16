@@ -11,9 +11,9 @@ from app.annual_limit_utils import (
     get_annual_limit_notifications_v2,
     get_annual_limit_notifications_v3,
     run_annual_limit_seed,
+    seed_annual_limit_in_redis,
     seed_data_in_redis,
 )
-from app.celery.tasks import seed_annual_limit_in_redis
 from app.config import QueueNames
 from celery.exceptions import SoftTimeLimitExceeded
 from tests.conftest import set_config
@@ -129,16 +129,15 @@ class TestAnnualLimitUtils:
 
     def test_enqueue_annual_limit_seed_deduplicates_per_service(self, client, mocker, sample_service):
         mock_mark = mocker.patch("app.annual_limit_client.mark_seed_queued", side_effect=[True, False])
-        mock_send_task = mocker.patch("app.annual_limit_utils.notify_celery.send_task")
+        mock_apply_async = mocker.patch("app.annual_limit_utils.seed_annual_limit_in_redis.apply_async")
 
         # Both calls return True (seed is pending: first enqueued, second already queued)
         assert enqueue_annual_limit_seed(sample_service.id) is True
         assert enqueue_annual_limit_seed(sample_service.id) is True
 
         mock_mark.assert_called_with(sample_service.id, ttl=300)
-        mock_send_task.assert_called_once_with(
-            "seed-annual-limit-in-redis",
-            args=[str(sample_service.id)],
+        mock_apply_async.assert_called_once_with(
+            (str(sample_service.id),),
             queue=QueueNames.PERIODIC,
             soft_time_limit=240,
             time_limit=270,
@@ -146,7 +145,7 @@ class TestAnnualLimitUtils:
 
     def test_enqueue_annual_limit_seed_clears_dedupe_key_on_broker_failure(self, client, mocker, sample_service):
         mocker.patch("app.annual_limit_client.mark_seed_queued", return_value=True)
-        mocker.patch("app.annual_limit_utils.notify_celery.send_task", side_effect=RuntimeError("broker down"))
+        mocker.patch("app.annual_limit_utils.seed_annual_limit_in_redis.apply_async", side_effect=RuntimeError("broker down"))
         mock_clear = mocker.patch("app.annual_limit_client.clear_seed_queued")
         mock_log_error = mocker.patch("app.annual_limit_utils.current_app.logger.error")
 
