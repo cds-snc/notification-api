@@ -673,9 +673,13 @@ class Config(object):
     }
     SERVICE_ANNUAL_EMAIL_LIMIT = env.int("SERVICE_ANNUAL_EMAIL_LIMIT", 20_000_000)
     SERVICE_ANNUAL_SMS_LIMIT = env.int("SERVICE_ANNUAL_SMS_LIMIT", 100_000)
+    # Per-service Redis lock TTL while annual-limit counts are being seeded from Postgres.
     ANNUAL_LIMIT_SEEDING_LOCK_TTL_SECONDS = env.int("ANNUAL_LIMIT_SEEDING_LOCK_TTL_SECONDS", 300)
+    # How long v2 API callers wait for an in-flight seed when fiscal counts are missing from Redis.
     ANNUAL_LIMIT_SEEDING_LOCK_BLOCKING_TIMEOUT_SECONDS = env.int("ANNUAL_LIMIT_SEEDING_LOCK_BLOCKING_TIMEOUT_SECONDS", 5)
+    # Redis SET NX EX dedupe TTL for queued async seed tasks (also acts as cooldown on timeout).
     ANNUAL_LIMIT_SEED_QUEUED_TTL_SECONDS = env.int("ANNUAL_LIMIT_SEED_QUEUED_TTL_SECONDS", 300)
+    # Celery soft/hard time limits for seed-annual-limit-in-redis; keep both below ANNUAL_LIMIT_SEEDING_LOCK_TTL_SECONDS.
     ANNUAL_LIMIT_SEED_SOFT_TIME_LIMIT_SECONDS = env.int("ANNUAL_LIMIT_SEED_SOFT_TIME_LIMIT_SECONDS", 240)
     ANNUAL_LIMIT_SEED_TIME_LIMIT_SECONDS = env.int("ANNUAL_LIMIT_SEED_TIME_LIMIT_SECONDS", 270)
 
