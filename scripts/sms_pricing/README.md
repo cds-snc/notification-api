@@ -4,8 +4,11 @@ International SMS is billed at `fragments × multiplier × long code rate`. The 
 country prefix lives in the `international_sms_rates` table, versioned by `valid_from`. Nightly billing
 uses the multiplier in effect at the start of each billing day.
 
-- `international_sms_rates.csv`: the current multiplier for every prefix, plus the ISO codes used to
-  look up its AWS price. `git log -p` on this file is the rate history.
+- `international_sms_rates.csv`: the current multiplier for every prefix, the ISO codes used to
+  look up its AWS price, and the country names. This is the file to check when auditing a rate;
+  `git log -p` on it is the rate history. `tests/test_international_sms_rates_snapshot.py` fails if
+  it disagrees with the multipliers the migrations insert into the database, so never edit one
+  without the other.
 - `update_international_sms_rates.py`: recalculates the multipliers from
   [AWS's published SMS prices](https://s3.amazonaws.com/aws-messaging-pricing-information/TextMessageOutbound/prices.json).
 
