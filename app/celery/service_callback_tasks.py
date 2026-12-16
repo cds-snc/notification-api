@@ -125,8 +125,8 @@ def _send_data_to_service_callback_api(self, service_id, data, service_callback_
     except HTTPSPolicyError as e:
         statsd_client.incr(f"callback.safe_https.{callback_type}.policy_rejection")
         current_app.logger.warning(
-            f"{function_name} policy rejected callback for notification_id: {notification_id} "
-            f"service: {service_id}, code: {e.code}"
+            f"{function_name} safe_https callback policy rejected for notification_id: {notification_id} "
+            f"origin: {callback_origin(callback_target_url)}, service: {service_id}, reason: {e.code}"
         )
         _suspend_service_callback_and_send_email(
             service_id=service_id,
@@ -138,10 +138,22 @@ def _send_data_to_service_callback_api(self, service_id, data, service_callback_
         error_code = e.code if isinstance(e, HTTPSTransportError) else e.status_code
         if isinstance(e, HTTPSTransportError):
             statsd_client.incr(f"callback.safe_https.{callback_type}.transport_failure")
-        current_app.logger.warning(
-            f"{function_name} request failed for notification_id: {notification_id} "
-            f"to {callback_origin(callback_target_url)} service: {service_id}, code: {error_code}"
-        )
+            current_app.logger.warning(
+                f"{function_name} request failed for notification_id: {notification_id} "
+                f"to {callback_origin(callback_target_url)} service: {service_id}, code: {error_code}; "
+                f"safe_https callback transport failure, reason: {error_code}"
+            )
+        elif isinstance(e, CallbackHTTPError) and 300 <= e.status_code < 400:
+            current_app.logger.warning(
+                f"{function_name} request failed for notification_id: {notification_id} "
+                f"to {callback_origin(callback_target_url)} service: {service_id}, code: {e.status_code}; "
+                f"safe_https callback redirect response not followed (redirects disabled)"
+            )
+        else:
+            current_app.logger.warning(
+                f"{function_name} request failed for notification_id: {notification_id} "
+                f"to {callback_origin(callback_target_url)} service: {service_id}, code: {error_code}"
+            )
         # Retry server-side HTTP failures and 429, as well as retryable transport failures.
         should_retry = e.retryable if isinstance(e, HTTPSTransportError) else e.status_code >= 500 or e.status_code == 429
         if should_retry:

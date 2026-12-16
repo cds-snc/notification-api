@@ -3,7 +3,7 @@ from unittest.mock import ANY
 
 import pytest
 from freezegun import freeze_time
-from notifications_utils.safe_https import HTTPSPolicyError, HTTPSResponse
+from notifications_utils.safe_https import HTTPSPolicyError, HTTPSResponse, HTTPSTransportError
 from tests.app.db import (
     create_complaint,
     create_notification,
@@ -126,6 +126,7 @@ def test__send_data_to_service_callback_api_retries_if_request_returns_error_cod
 
 def test_send_delivery_status_to_service_does_not_retry_policy_failure(notify_db_session, mocker, mock_callback_post):
     callback_api, template = _set_up_test_data("email", "delivery_status")
+    callback_api.url = "https://some.service.gov.uk/private/path?marker=private-query"
     notification = save_notification(
         create_notification(
             template=template,
@@ -137,6 +138,7 @@ def test_send_delivery_status_to_service_does_not_retry_policy_failure(notify_db
     )
     signed_data = _set_up_data_for_status_update(callback_api, notification)
     mock_callback_post.side_effect = HTTPSPolicyError("unsafe_address")
+    mocked_warning = mocker.patch("app.celery.service_callback_tasks.current_app.logger.warning")
     mocked_retry = mocker.patch("app.celery.service_callback_tasks.send_delivery_status_to_service.retry")
     mocked_suspend = mocker.patch(
         "app.celery.service_callback_tasks.suspend_unsuspend_service_callback_api",
@@ -148,6 +150,82 @@ def test_send_delivery_status_to_service_does_not_retry_policy_failure(notify_db
 
     mocked_retry.assert_not_called()
     mocked_suspend.assert_called_once()
+    policy_log = next(call.args[0] for call in mocked_warning.call_args_list if "policy rejected" in call.args[0])
+    assert policy_log.startswith("send_delivery_status_to_service safe_https")
+    assert "https://some.service.gov.uk" in policy_log
+    assert "unsafe_address" in policy_log
+    assert "private/path" not in policy_log
+    assert "private-query" not in policy_log
+    assert "something_unique" not in policy_log
+
+
+def test_send_delivery_status_to_service_logs_transport_failure_without_url_details(
+    notify_db_session, mocker, mock_callback_post
+):
+    callback_api, template = _set_up_test_data("email", "delivery_status")
+    callback_api.url = "https://some.service.gov.uk/private/path?marker=private-query"
+    notification = save_notification(
+        create_notification(
+            template=template,
+            created_at=datetime(2017, 6, 20),
+            updated_at=datetime(2017, 6, 20),
+            sent_at=datetime(2017, 6, 20),
+            status="sent",
+        )
+    )
+    signed_data = _set_up_data_for_status_update(callback_api, notification)
+    mock_callback_post.side_effect = HTTPSTransportError("connection_failed")
+    mocked_warning = mocker.patch("app.celery.service_callback_tasks.current_app.logger.warning")
+    mocker.patch("app.celery.service_callback_tasks.send_delivery_status_to_service.retry")
+
+    send_delivery_status_to_service(
+        notification.id, signed_status_update=signed_data, service_id=notification.service_id
+    )
+
+    transport_log = next(
+        call.args[0] for call in mocked_warning.call_args_list if "transport failure" in call.args[0]
+    )
+    assert "send_delivery_status_to_service request failed for notification_id" in transport_log
+    assert "safe_https callback transport failure" in transport_log
+    assert "https://some.service.gov.uk" in transport_log
+    assert "connection_failed" in transport_log
+    assert "private/path" not in transport_log
+    assert "private-query" not in transport_log
+    assert "something_unique" not in transport_log
+
+
+def test_send_delivery_status_to_service_logs_redirect_without_url_details(
+    notify_db_session, mocker, mock_callback_post
+):
+    callback_api, template = _set_up_test_data("email", "delivery_status")
+    callback_api.url = "https://some.service.gov.uk/private/path?marker=private-query"
+    notification = save_notification(
+        create_notification(
+            template=template,
+            created_at=datetime(2017, 6, 20),
+            updated_at=datetime(2017, 6, 20),
+            sent_at=datetime(2017, 6, 20),
+            status="sent",
+        )
+    )
+    signed_data = _set_up_data_for_status_update(callback_api, notification)
+    mock_callback_post.side_effect = CallbackHTTPError(307)
+    mocked_warning = mocker.patch("app.celery.service_callback_tasks.current_app.logger.warning")
+
+    send_delivery_status_to_service(
+        notification.id, signed_status_update=signed_data, service_id=notification.service_id
+    )
+
+    redirect_log = next(
+        call.args[0] for call in mocked_warning.call_args_list if "redirect response not followed" in call.args[0]
+    )
+    assert "send_delivery_status_to_service request failed for notification_id" in redirect_log
+    assert "https://some.service.gov.uk" in redirect_log
+    assert "safe_https" in redirect_log
+    assert "307" in redirect_log
+    assert "private/path" not in redirect_log
+    assert "private-query" not in redirect_log
+    assert "something_unique" not in redirect_log
 
 
 def test_send_delivery_status_to_service_suspends_callback_and_sends_email_when_retries_exhausted(
