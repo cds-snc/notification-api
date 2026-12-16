@@ -10,7 +10,9 @@ from app.dao.fact_notification_status_dao import (
     _timing_notification_table,
     fetch_billable_units_for_service_for_day,
     fetch_billable_units_totals_for_service_by_fiscal_year,
+    fetch_daily_notification_counts_and_billable_units_for_service,
     fetch_delivered_notification_stats_by_month,
+    fetch_fiscal_year_totals_for_service,
     fetch_monthly_notification_statuses_per_service,
     fetch_monthly_template_usage_for_service,
     fetch_monthly_template_usage_for_service_paginated,
@@ -48,7 +50,7 @@ from app.models import (
     SMS_TYPE,
     FactNotificationStatus,
 )
-from app.utils import get_fiscal_year
+from app.utils import get_fiscal_year, prepare_daily_counts_for_seeding
 from tests.app.db import (
     create_api_key,
     create_ft_notification_status,
@@ -1690,3 +1692,46 @@ class TestBillableUnitsInFactNotificationStatusDao:
         assert template2_entry is not None
         assert template2_entry.billable_units == 5
         assert template2_entry.count == 1
+
+
+def test_fetch_fiscal_year_totals_for_service(notify_db_session):
+    service = create_service(service_name="fy totals service")
+    create_ft_notification_status(date(2024, 5, 1), SMS_TYPE, service, count=4, billable_units=9)
+    create_ft_notification_status(date(2024, 6, 1), SMS_TYPE, service, count=2, billable_units=3)
+    create_ft_notification_status(date(2024, 5, 1), EMAIL_TYPE, service, count=10, billable_units=0)
+    # Previous fiscal year should be excluded
+    create_ft_notification_status(date(2024, 3, 31), SMS_TYPE, service, count=99, billable_units=99)
+
+    totals = fetch_fiscal_year_totals_for_service(service.id, 2024)
+
+    assert totals == {
+        "sms_count": 6,
+        "email_count": 10,
+        "sms_billable_units": 12,
+    }
+
+
+@freeze_time("2024-05-10 12:00:00")
+def test_fetch_daily_notification_counts_and_billable_units_for_service(notify_db_session):
+    service = create_service(service_name="daily combined service")
+    sms_template = create_template(service=service, template_type=SMS_TYPE)
+    email_template = create_template(service=service, template_type=EMAIL_TYPE)
+
+    save_notification(create_notification(sms_template, status="delivered", billable_units=3))
+    save_notification(create_notification(sms_template, status="sent", billable_units=2))
+    save_notification(create_notification(sms_template, status="failed", billable_units=1))
+    save_notification(create_notification(sms_template, status="delivered", billable_units=5, key_type=KEY_TYPE_TEST))
+    save_notification(create_notification(email_template, status="delivered"))
+    save_notification(create_notification(email_template, status="permanent-failure"))
+
+    rows = fetch_daily_notification_counts_and_billable_units_for_service(datetime(2024, 5, 10, 12, 0), service.id)
+    counts = prepare_daily_counts_for_seeding(rows)
+
+    assert counts == {
+        "sms_delivered_today": 2,
+        "sms_failed_today": 1,
+        "email_delivered_today": 1,
+        "email_failed_today": 1,
+        "sms_billable_units_delivered_today": 5,
+        "sms_billable_units_failed_today": 1,
+    }

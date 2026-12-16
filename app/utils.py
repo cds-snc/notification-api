@@ -290,6 +290,32 @@ def prepare_billable_units_counts_for_seeding(billable_units_data: list) -> dict
     return result
 
 
+def prepare_daily_counts_for_seeding(daily_rows: list) -> dict:
+    """Transform combined daily notification count and billable-unit rows into a Redis seeding mapping.
+
+    Args:
+        daily_rows (list): Rows of (date, notification_type, status, count, billable_units)
+    """
+    result = {
+        SMS_FAILED_TODAY: 0,
+        EMAIL_FAILED_TODAY: 0,
+        SMS_DELIVERED_TODAY: 0,
+        EMAIL_DELIVERED_TODAY: 0,
+        SMS_BILLABLE_UNITS_FAILED_TODAY: 0,
+        SMS_BILLABLE_UNITS_DELIVERED_TODAY: 0,
+    }
+    for _, notification_type, status, count, billable_units in daily_rows:
+        if status in DELIVERED_STATUSES or status in FAILURE_STATUSES:
+            is_delivered = status in DELIVERED_STATUSES
+            count_key = f"{notification_type}_{'delivered' if is_delivered else 'failed'}_today"
+            if count_key in result:
+                result[count_key] += int(count or 0)
+            if notification_type == "sms":
+                bu_key = SMS_BILLABLE_UNITS_DELIVERED_TODAY if is_delivered else SMS_BILLABLE_UNITS_FAILED_TODAY
+                result[bu_key] += int(billable_units or 0)
+    return result
+
+
 def get_fiscal_year(current_date=None):
     """
     Determine the fiscal year for a given date.

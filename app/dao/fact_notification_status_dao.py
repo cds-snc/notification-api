@@ -275,6 +275,28 @@ def fetch_notification_stats_for_trial_services():
     )
 
 
+def fetch_daily_notification_counts_and_billable_units_for_service(bst_day, service_id):
+    """Fetch today's notification counts and SMS billable units for a service in a single query."""
+    bst_day = bst_day.replace(hour=0, minute=0, second=0, microsecond=0)
+    return (
+        db.session.query(
+            literal(bst_day.replace(day=1), type_=DateTime).label("month"),
+            Notification.notification_type,
+            Notification.status.label("notification_status"),
+            func.count().label("count"),
+            func.coalesce(func.sum(Notification.billable_units), 0).label("billable_units"),
+        )
+        .filter(
+            Notification.created_at >= bst_day,
+            Notification.created_at < bst_day + timedelta(days=1),
+            Notification.service_id == service_id,
+            Notification.key_type != KEY_TYPE_TEST,
+        )
+        .group_by(Notification.notification_type, Notification.status)
+        .all()
+    )
+
+
 def fetch_notification_status_for_service_for_day(bst_day, service_id):
     # Fetch data from bst_day 00:00:00 to bst_day 23:59:59
     # bst_dat is currently in UTC and the return is in UTC
@@ -1286,6 +1308,40 @@ def fetch_notification_status_totals_for_service_by_fiscal_year(service_id, fisc
         .scalar()
     )
     return query or 0
+
+
+def fetch_fiscal_year_totals_for_service(service_id, fiscal_year):
+    """Fetch SMS/email notification counts and SMS billable units for a service in a fiscal year in one query."""
+    start_date, end_date = get_fiscal_dates(year=fiscal_year)
+
+    rows = (
+        db.session.query(
+            FactNotificationStatus.notification_type,
+            func.coalesce(func.sum(FactNotificationStatus.notification_count), 0).label("notification_count"),
+            func.coalesce(func.sum(FactNotificationStatus.billable_units), 0).label("billable_units"),
+        )
+        .filter(
+            FactNotificationStatus.service_id == service_id,
+            FactNotificationStatus.bst_date >= start_date,
+            FactNotificationStatus.bst_date <= end_date,
+            FactNotificationStatus.notification_type.in_([SMS_TYPE, EMAIL_TYPE]),
+        )
+        .group_by(FactNotificationStatus.notification_type)
+        .all()
+    )
+
+    totals = {
+        "sms_count": 0,
+        "email_count": 0,
+        "sms_billable_units": 0,
+    }
+    for row in rows:
+        if row.notification_type == SMS_TYPE:
+            totals["sms_count"] = int(row.notification_count or 0)
+            totals["sms_billable_units"] = int(row.billable_units or 0)
+        elif row.notification_type == EMAIL_TYPE:
+            totals["email_count"] = int(row.notification_count or 0)
+    return totals
 
 
 def fetch_billable_units_totals_for_service_by_fiscal_year(service_id, fiscal_year, notification_type=None):

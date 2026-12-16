@@ -8,6 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 
 from app import annual_limit_client, db, notify_celery
+from app.annual_limit_utils import record_nightly_rollup_completed
 from app.config import QueueNames
 from app.cronitor import cronitor
 from app.dao.annual_limits_data_dao import (
@@ -81,30 +82,42 @@ def create_nightly_notification_status(day_start=None):
             "create-nightly-notification-status-for-day called from higher level job for day {} ".format(process_day)
         )
         create_nightly_notification_status_for_day.apply_async(
-            kwargs={"process_day": process_day.isoformat()}, queue=QueueNames.REPORTING
+            kwargs={"process_day": process_day.isoformat(), "reset_annual_limit_counts": i == 0},
+            queue=QueueNames.REPORTING,
         )
 
 
 @notify_celery.task(name="create-nightly-notification-status-for-day")
 @statsd(namespace="tasks")
-def create_nightly_notification_status_for_day(process_day):
+def create_nightly_notification_status_for_day(process_day, reset_annual_limit_counts=False):
     """
     This function gets all the service ids and fetches the notification status for the given day.
-    It does it in chunks of 20 service ids at a time.
+    It does it in chunks of 10 service ids at a time.
 
     Args:
-        process_day (_type_): datetime object
+        process_day (str): ISO date string ("YYYY-MM-DD")
+        reset_annual_limit_counts (bool): Whether to reset annual limit Redis counts and advance the
+            nightly-rollup marker. Only True for the latest day (i == 0) to avoid wiping Redis 4 times.
     """
     process_day = datetime.strptime(process_day, "%Y-%m-%d").date()
     service_ids = [x.id for x in Service.query.all()]
     chunk_size = 10
     iter_service_ids = iter(service_ids)
+    had_failures = False
     current_app.logger.info("create-nightly-notification-status-for-day STARTED for day {} ".format(process_day))
 
     while True:
         chunk = list(islice(iter_service_ids, chunk_size))
 
         if not chunk:
+            if reset_annual_limit_counts and not had_failures:
+                record_nightly_rollup_completed(process_day + timedelta(days=1))
+            elif reset_annual_limit_counts and had_failures:
+                current_app.logger.error(
+                    "create-nightly-notification-status-for-day had chunk failures for process_day {}; skipping nightly rollup marker update".format(
+                        process_day
+                    )
+                )
             current_app.logger.info(
                 "create-nightly-notification-status-for-day job completed for process_day {} on {}".format(
                     process_day, datetime.now(timezone.utc).date()
@@ -126,9 +139,11 @@ def create_nightly_notification_status_for_day(process_day):
                     len(transit_data), process_day, chunk
                 )
             )
-            annual_limit_client.reset_all_notification_counts(chunk)
+            if reset_annual_limit_counts:
+                annual_limit_client.reset_all_notification_counts(chunk)
 
         except Exception as e:
+            had_failures = True
             current_app.logger.error(
                 "create-nightly-notification-status-for-day task failed for day: {}, for service_ids: {}. Error: {}".format(
                     process_day, chunk, e

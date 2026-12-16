@@ -128,7 +128,10 @@ def test_create_nightly_notification_status_triggers_tasks_for_days(notify_api, 
 
     assert mock_celery.apply_async.call_count == 4
     for i in range(4):
-        assert mock_celery.apply_async.call_args_list[i][1]["kwargs"] == {"process_day": expected_kwargs[i]}
+        assert mock_celery.apply_async.call_args_list[i][1]["kwargs"] == {
+            "process_day": expected_kwargs[i],
+            "reset_annual_limit_counts": i == 0,
+        }
 
 
 @pytest.mark.parametrize(
@@ -562,10 +565,34 @@ def test_create_nightly_notification_status_for_day_clears_failed_delivered_noti
         annual_limit_client.seed_annual_limit_notifications(service.id, mapping)
         service_ids.append(service.id)
 
-    create_nightly_notification_status_for_day("2019-04-01")
+    create_nightly_notification_status_for_day("2019-04-01", reset_annual_limit_counts=True)
 
     for service_id in service_ids:
         assert all(value == 0 for value in annual_limit_client.get_all_notification_counts(service_id).values())
+
+
+@freeze_time("2019-04-01T5:30")
+def test_create_nightly_notification_status_for_day_skips_redis_reset_by_default(sample_template, notify_api, mocker):
+    mock_reset = mocker.patch("app.celery.reporting_tasks.annual_limit_client.reset_all_notification_counts")
+    mock_record = mocker.patch("app.celery.reporting_tasks.record_nightly_rollup_completed")
+
+    create_nightly_notification_status_for_day("2019-03-31")
+
+    mock_reset.assert_not_called()
+    mock_record.assert_not_called()
+
+
+@freeze_time("2019-04-01T5:30")
+def test_create_nightly_notification_status_for_day_skips_marker_update_on_chunk_failure(sample_template, notify_api, mocker):
+    mocker.patch(
+        "app.celery.reporting_tasks.fetch_notification_status_for_day",
+        side_effect=RuntimeError("db failure"),
+    )
+    mock_record = mocker.patch("app.celery.reporting_tasks.record_nightly_rollup_completed")
+
+    create_nightly_notification_status_for_day("2019-04-01", reset_annual_limit_counts=True)
+
+    mock_record.assert_not_called()
 
 
 class TestInsertQuarterData:
