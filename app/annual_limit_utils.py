@@ -28,7 +28,17 @@ LAST_NIGHTLY_ROLLUP_KEY = "annual-limit:last-nightly-rollup"
 
 
 def record_nightly_rollup_completed(rollup_date: date) -> None:
-    """Record the date for which the nightly ft_notification_status rollup has completed."""
+    """Record the date for which the nightly ft_notification_status rollup has completed.
+
+    Only advances the marker monotonically so a delayed or backfill run never regresses it.
+    """
+    existing = _get_last_nightly_rollup_date()
+    if existing is not None:
+        try:
+            if rollup_date <= date.fromisoformat(existing):
+                return
+        except ValueError:
+            pass
     redis_store.set(LAST_NIGHTLY_ROLLUP_KEY, rollup_date.strftime("%Y-%m-%d"))
 
 

@@ -310,7 +310,7 @@ class TestAnnualLimit:
             annual_limit_client.seed_annual_limit_notifications(service.id, mapping)
             service_ids.append(service.id)
 
-        create_nightly_notification_status_for_day("2019-04-01")
+        create_nightly_notification_status_for_day("2019-04-01", reset_annual_limit_counts=True)
 
         for service_id in service_ids:
             assert all(value == 0 for value in annual_limit_client.get_all_notification_counts(service_id).values())

@@ -582,6 +582,19 @@ def test_create_nightly_notification_status_for_day_skips_redis_reset_by_default
     mock_record.assert_not_called()
 
 
+@freeze_time("2019-04-01T5:30")
+def test_create_nightly_notification_status_for_day_skips_marker_update_on_chunk_failure(sample_template, notify_api, mocker):
+    mocker.patch(
+        "app.celery.reporting_tasks.fetch_notification_status_for_day",
+        side_effect=RuntimeError("db failure"),
+    )
+    mock_record = mocker.patch("app.celery.reporting_tasks.record_nightly_rollup_completed")
+
+    create_nightly_notification_status_for_day("2019-04-01", reset_annual_limit_counts=True)
+
+    mock_record.assert_not_called()
+
+
 class TestInsertQuarterData:
     def test_insert_quarter_data(self, notify_db_session):
         service_1 = create_service(service_name="service_1")

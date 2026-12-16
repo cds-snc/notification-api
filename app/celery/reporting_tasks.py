@@ -103,14 +103,21 @@ def create_nightly_notification_status_for_day(process_day, reset_annual_limit_c
     service_ids = [x.id for x in Service.query.all()]
     chunk_size = 10
     iter_service_ids = iter(service_ids)
+    had_failures = False
     current_app.logger.info("create-nightly-notification-status-for-day STARTED for day {} ".format(process_day))
 
     while True:
         chunk = list(islice(iter_service_ids, chunk_size))
 
         if not chunk:
-            if reset_annual_limit_counts:
+            if reset_annual_limit_counts and not had_failures:
                 record_nightly_rollup_completed(process_day + timedelta(days=1))
+            elif reset_annual_limit_counts and had_failures:
+                current_app.logger.error(
+                    "create-nightly-notification-status-for-day had chunk failures for process_day {}; skipping nightly rollup marker update".format(
+                        process_day
+                    )
+                )
             current_app.logger.info(
                 "create-nightly-notification-status-for-day job completed for process_day {} on {}".format(
                     process_day, datetime.now(timezone.utc).date()
@@ -136,6 +143,7 @@ def create_nightly_notification_status_for_day(process_day, reset_annual_limit_c
                 annual_limit_client.reset_all_notification_counts(chunk)
 
         except Exception as e:
+            had_failures = True
             current_app.logger.error(
                 "create-nightly-notification-status-for-day task failed for day: {}, for service_ids: {}. Error: {}".format(
                     process_day, chunk, e

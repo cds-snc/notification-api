@@ -150,9 +150,16 @@ class TestAnnualLimitUtils:
         mock_enqueue.assert_called_once_with(sample_service.id)
 
     def test_record_nightly_rollup_completed_writes_marker_in_redis(self, client, mocker):
+        mocker.patch("app.annual_limit_utils.redis_store.get", return_value=None)
         mock_set = mocker.patch("app.annual_limit_utils.redis_store.set")
         record_nightly_rollup_completed(date(2026, 12, 15))
         mock_set.assert_called_once_with(LAST_NIGHTLY_ROLLUP_KEY, "2026-12-15")
+
+    def test_record_nightly_rollup_completed_does_not_move_marker_backwards(self, client, mocker):
+        mocker.patch("app.annual_limit_utils.redis_store.get", return_value=b"2026-12-16")
+        mock_set = mocker.patch("app.annual_limit_utils.redis_store.set")
+        record_nightly_rollup_completed(date(2026, 12, 15))
+        mock_set.assert_not_called()
 
     @freeze_time("2026-04-01T00:05:00")
     def test_service_reseeds_at_fiscal_year_rollover_before_nightly_rollup(self, client, mocker, sample_service):
