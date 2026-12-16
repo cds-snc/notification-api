@@ -540,8 +540,8 @@ def save_smss(
         if saved_notifications:
             try_to_send_notifications_to_queue(notification_id_queue, saved_notifications)
     except Exception:
-        if unsubmitted and not receipt:
-            current_app.logger.exception("Batch saving: delivery publish failed while retry handoffs were pending")
+        if not receipt:
+            current_app.logger.exception("Batch saving: delivery publish failed for CSV batch")
             missing_good = [
                 (signed, service_id)
                 for signed, notification in signed_and_verified
@@ -690,8 +690,8 @@ def save_emails(
         if saved_notifications:
             try_to_send_notifications_to_queue(notification_id_queue, saved_notifications)
     except Exception:
-        if unsubmitted and not receipt:
-            current_app.logger.exception("Batch saving: delivery publish failed while retry handoffs were pending")
+        if not receipt:
+            current_app.logger.exception("Batch saving: delivery publish failed for CSV batch")
             missing_good = [
                 (signed, _service_id)
                 for signed, notification in signed_and_verified

@@ -484,6 +484,42 @@ class TestBatchSaving:
         assert Notification.query.count() == 0
 
     @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_csv_publish_failure_retries_deleted_row_without_failed_handoffs(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        recipients = (
+            ["+16502532221", "+16502532222", "+16502532223"]
+            if template_type == SMS_TYPE
+            else ["one@example.com", "two@example.com", "three@example.com"]
+        )
+        notifications = [
+            _notification_json(template, to=recipient, row_number=index) for index, recipient in enumerate(recipients)
+        ]
+        for notification in notifications:
+            notification["id"] = str(uuid.uuid4())
+        signed = [signer_notification.sign(notification) for notification in notifications]
+        published = []
+
+        def publish(args, **kwargs):
+            if args[0] == notifications[1]["id"]:
+                raise RuntimeError("delivery queue down")
+            published.append(args[0])
+
+        mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async", side_effect=publish)
+        retry = mocker.patch.object(save_task, "retry", side_effect=Retry)
+
+        with pytest.raises(Retry):
+            save_task(str(service.id), signed, None)
+
+        assert published == [notifications[0]["id"]]
+        assert {str(notification.id) for notification in Notification.query.all()} == {
+            notifications[0]["id"],
+            notifications[2]["id"],
+        }
+        assert retry.call_args.kwargs["args"] == (str(service.id), [signed[1]], None)
+        assert retry.call_args.kwargs["queue"] == QueueNames.RETRY
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
     @pytest.mark.parametrize("template_available", [False, True], ids=["operator-error", "technical-failure"])
     def test_exhausted_csv_handoff_records_each_unsubmitted_item(self, template_type, save_task, template_available, mocker):
         service = create_service()
