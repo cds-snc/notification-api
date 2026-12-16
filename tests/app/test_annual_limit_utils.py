@@ -116,15 +116,28 @@ class TestAnnualLimitUtils:
         mock_enqueue.assert_called_once_with(sample_service.id)
         mock_seed.assert_not_called()
 
+    def test_get_annual_limit_notifications_v3_returns_false_when_enqueue_fails(self, client, mocker, sample_service):
+        existing_counts = {field: 3 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
+        mocker.patch("app.annual_limit_client.was_seeded_today", return_value=False)
+        mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value=existing_counts)
+        mocker.patch("app.annual_limit_utils.enqueue_annual_limit_seed", return_value=False)
+
+        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+
+        assert data == existing_counts
+        assert did_we_seed is False
+
     def test_enqueue_annual_limit_seed_deduplicates_per_service(self, client, mocker, sample_service):
         mock_mark = mocker.patch("app.annual_limit_client.mark_seed_queued", side_effect=[True, False])
-        mock_apply_async = mocker.patch("app.celery.tasks.seed_annual_limit_in_redis.apply_async")
+        mock_send_task = mocker.patch("app.annual_limit_utils.notify_celery.send_task")
 
+        # Both calls return True (seed is pending: first enqueued, second already queued)
         assert enqueue_annual_limit_seed(sample_service.id) is True
-        assert enqueue_annual_limit_seed(sample_service.id) is False
+        assert enqueue_annual_limit_seed(sample_service.id) is True
 
         mock_mark.assert_called_with(sample_service.id, ttl=300)
-        mock_apply_async.assert_called_once_with(
+        mock_send_task.assert_called_once_with(
+            "seed-annual-limit-in-redis",
             args=[str(sample_service.id)],
             queue=QueueNames.PERIODIC,
             soft_time_limit=240,
@@ -133,7 +146,7 @@ class TestAnnualLimitUtils:
 
     def test_enqueue_annual_limit_seed_clears_dedupe_key_on_broker_failure(self, client, mocker, sample_service):
         mocker.patch("app.annual_limit_client.mark_seed_queued", return_value=True)
-        mocker.patch("app.celery.tasks.seed_annual_limit_in_redis.apply_async", side_effect=RuntimeError("broker down"))
+        mocker.patch("app.annual_limit_utils.notify_celery.send_task", side_effect=RuntimeError("broker down"))
         mock_clear = mocker.patch("app.annual_limit_client.clear_seed_queued")
         mock_log_error = mocker.patch("app.annual_limit_utils.current_app.logger.error")
 

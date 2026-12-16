@@ -64,9 +64,9 @@ def test_int_annual_limit_seeding_and_incrementation_flows_in_celery(redis, samp
         assert all(value == 0 for value in annual_limit_client.get_all_notification_counts(service.id).values())
 
     # Moving onto day 2 - Testing the async seeding process
-    mock_seed_apply_async = mocker.patch(
-        "app.celery.tasks.seed_annual_limit_in_redis.apply_async",
-        side_effect=lambda args, queue, **kwargs: seed_annual_limit_in_redis(*args),
+    mock_send_task = mocker.patch(
+        "app.annual_limit_utils.notify_celery.send_task",
+        side_effect=lambda name, args, queue, **kwargs: seed_annual_limit_in_redis(*args),
     )
     with freeze_time("2019-04-02T010:00"), set_config(notify_api, "REDIS_ENABLED", True):
         # Insert delivered and failed notifications into the db so we can test that
@@ -91,7 +91,8 @@ def test_int_annual_limit_seeding_and_incrementation_flows_in_celery(redis, samp
             )
             # Invoke the process_sns_receipts task to enqueue async re-seeding of annual limit counts for the day in redis
             process_sns_results(sns_success_callback(reference=f"{service.name}-ref"))
-            mock_seed_apply_async.assert_any_call(
+            mock_send_task.assert_any_call(
+                "seed-annual-limit-in-redis",
                 args=[str(service.id)],
                 queue=QueueNames.PERIODIC,
                 soft_time_limit=240,
