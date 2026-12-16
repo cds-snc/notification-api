@@ -2816,7 +2816,7 @@ werkzeug = "3.1.6"
 type = "git"
 url = "https://github.com/cds-snc/notifier-utils.git"
 reference = "task/redis-limit-changes"
-resolved_reference = "4cc2d9e642337c47002c919c1b4af4e775fdd8cd"
+resolved_reference = "682c1cfffbaf048f902deec3aa7f8f68ab4148d2"
 
 [[package]]
 name = "opentelemetry-api"
