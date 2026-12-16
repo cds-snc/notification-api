@@ -57,7 +57,7 @@ def test_int_annual_limit_seeding_and_incrementation_flows_in_celery(redis, samp
             user_ids.append(user.id)
 
     # Run the nightly fact notification status task for the day to clear the annual limit counts and seeded_at key in redis
-    create_nightly_notification_status_for_day("2019-04-01")
+    create_nightly_notification_status_for_day("2019-04-01", reset_annual_limit_counts=True)
 
     # Verify that all counts were cleared for all services and the seeded_at fields are set
     for service in services:

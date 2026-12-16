@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Optional, Tuple
 from uuid import UUID
 
@@ -12,21 +12,78 @@ from notifications_utils.clients.redis.annual_limit import (
 )
 from redis.exceptions import RedisError
 
-from app import annual_limit_client, notify_celery
+from app import annual_limit_client, notify_celery, redis_store
 from app.config import QueueNames
 from app.dao.fact_notification_status_dao import (
-    fetch_billable_units_for_service_for_day,
-    fetch_billable_units_totals_for_service_by_fiscal_year,
-    fetch_notification_status_for_service_for_day,
-    fetch_notification_status_totals_for_service_by_fiscal_year,
+    fetch_daily_notification_counts_and_billable_units_for_service,
+    fetch_fiscal_year_totals_for_service,
 )
-from app.models import EMAIL_TYPE, SMS_TYPE
 from app.utils import (
     get_fiscal_year,
-    prepare_billable_units_counts_for_seeding,
-    prepare_notification_counts_for_seeding,
+    prepare_daily_counts_for_seeding,
 )
 from celery.exceptions import SoftTimeLimitExceeded
+
+LAST_NIGHTLY_ROLLUP_KEY = "annual-limit:last-nightly-rollup"
+
+
+def record_nightly_rollup_completed(rollup_date: date) -> None:
+    """Record the date for which the nightly ft_notification_status rollup has completed."""
+    redis_store.set(LAST_NIGHTLY_ROLLUP_KEY, rollup_date.strftime("%Y-%m-%d"))
+
+
+def _get_last_nightly_rollup_date() -> Optional[str]:
+    try:
+        raw = redis_store.get(LAST_NIGHTLY_ROLLUP_KEY)
+    except RedisError as e:
+        current_app.logger.warning(f"[alimit-debug] Failed to read {LAST_NIGHTLY_ROLLUP_KEY}: {e}")
+        return None
+    if raw is None:
+        return None
+    return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+
+
+def _is_service_seeded_for_current_period(service_id: UUID) -> bool:
+    """Check whether a service has been seeded since the last nightly rollup.
+
+    Aligning invalidation with the nightly rollup (05:30 UTC / 00:30 EST) avoids re-seeding
+    every service at 00:00 UTC before ft_notification_status has been updated with yesterday's
+    totals. Falls back to was_seeded_today() if no nightly rollup marker is present or if the
+    marker is stale (older than yesterday). Also forces a re-seed across the April 1 fiscal-year
+    rollover so last year's fiscal totals are never enforced in the new fiscal year.
+    """
+    last_rollup = _get_last_nightly_rollup_date()
+    if last_rollup is None:
+        return annual_limit_client.was_seeded_today(service_id)
+
+    today_utc = datetime.now(timezone.utc).date()
+    try:
+        last_rollup_date = date.fromisoformat(last_rollup)
+    except ValueError:
+        current_app.logger.warning(
+            f"[alimit-error] Invalid nightly rollup marker {last_rollup!r} for service {service_id}; falling back to was_seeded_today."
+        )
+        return annual_limit_client.was_seeded_today(service_id)
+
+    if last_rollup_date < today_utc - timedelta(days=1):
+        current_app.logger.warning(
+            f"[alimit-error] Nightly rollup marker {last_rollup} is stale for service {service_id}; falling back to was_seeded_today."
+        )
+        return annual_limit_client.was_seeded_today(service_id)
+
+    seeded_at = annual_limit_client.get_seeded_at(service_id)
+    if not seeded_at:
+        return False
+
+    try:
+        seeded_at_date = date.fromisoformat(seeded_at)
+    except ValueError:
+        return False
+
+    if get_fiscal_year(seeded_at_date) != get_fiscal_year(today_utc):
+        return False
+
+    return seeded_at_date >= last_rollup_date
 
 
 def seed_data_in_redis(service_id: UUID) -> dict:
@@ -34,35 +91,15 @@ def seed_data_in_redis(service_id: UUID) -> dict:
     Seed the annual limit notification counts for a service in redis.
     """
     today = datetime.now(timezone.utc)
-    annual_data_sms = fetch_notification_status_totals_for_service_by_fiscal_year(
-        service_id, get_fiscal_year(today), notification_type=SMS_TYPE
+    fiscal_totals = fetch_fiscal_year_totals_for_service(service_id, get_fiscal_year(today))
+    data = prepare_daily_counts_for_seeding(
+        fetch_daily_notification_counts_and_billable_units_for_service(today, service_id=service_id)
     )
-    annual_data_email = fetch_notification_status_totals_for_service_by_fiscal_year(
-        service_id, get_fiscal_year(today), notification_type=EMAIL_TYPE
-    )
-    data = prepare_notification_counts_for_seeding(
-        fetch_notification_status_for_service_for_day(
-            datetime.now(timezone.utc),
-            service_id=service_id,
-        )
-    )
-    data[TOTAL_SMS_FISCAL_YEAR_TO_YESTERDAY] = annual_data_sms
-    data[TOTAL_EMAIL_FISCAL_YEAR_TO_YESTERDAY] = annual_data_email
+    data[TOTAL_SMS_FISCAL_YEAR_TO_YESTERDAY] = fiscal_totals["sms_count"]
+    data[TOTAL_EMAIL_FISCAL_YEAR_TO_YESTERDAY] = fiscal_totals["email_count"]
+    data[TOTAL_SMS_BILLABLE_UNITS_FISCAL_YEAR_TO_YESTERDAY] = fiscal_totals["sms_billable_units"]
 
-    annual_billable_units_sms = fetch_billable_units_totals_for_service_by_fiscal_year(
-        service_id, get_fiscal_year(today), notification_type=SMS_TYPE
-    )
-    billable_units_data = prepare_billable_units_counts_for_seeding(
-        fetch_billable_units_for_service_for_day(
-            datetime.now(timezone.utc),
-            service_id=service_id,
-        )
-    )
-    data[TOTAL_SMS_BILLABLE_UNITS_FISCAL_YEAR_TO_YESTERDAY] = annual_billable_units_sms
-    data.update(billable_units_data)
-    current_app.logger.info(
-        f"[seed-debug] Service {service_id} - Seeded billable units data: annual={annual_billable_units_sms}, today={billable_units_data}"
-    )
+    current_app.logger.info(f"[seed-debug] Service {service_id} - Seeded annual limit data: fiscal={fiscal_totals}, today={data}")
 
     # The below function will also set the SEEDED_AT key for notifications_v2 in redis
     # — but only when at least one count is non-zero. When all counts are zero it
@@ -130,7 +167,7 @@ def run_annual_limit_seed(service_id: UUID) -> Tuple[dict, bool]:
     try:
         data, did_seed = _seed_data_with_lock(
             service_id,
-            lambda: annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id),
+            lambda: _is_service_seeded_for_current_period(service_id) and annual_limit_client.has_fiscal_year_counts(service_id),
         )
         if data is not None:
             return (data, did_seed)
@@ -227,7 +264,7 @@ def _seed_or_fallback_for_v2(service_id: UUID, is_seeded_fn: Callable[[], bool])
 
 
 def get_annual_limit_notifications_v2(service_id: UUID) -> dict:
-    if annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id):
+    if _is_service_seeded_for_current_period(service_id) and annual_limit_client.has_fiscal_year_counts(service_id):
         return annual_limit_client.get_all_notification_counts(service_id)
 
     if annual_limit_client.has_fiscal_year_counts(service_id):
@@ -241,13 +278,13 @@ def get_annual_limit_notifications_v2(service_id: UUID) -> dict:
     # evaluates against zero fiscal totals.
     data, _ = _seed_or_fallback_for_v2(
         service_id,
-        lambda: annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id),
+        lambda: _is_service_seeded_for_current_period(service_id) and annual_limit_client.has_fiscal_year_counts(service_id),
     )
     return data
 
 
 def get_annual_limit_notifications_v3(service_id: UUID) -> Tuple[dict, bool]:
-    if annual_limit_client.was_seeded_today(service_id) and annual_limit_client.has_fiscal_year_counts(service_id):
+    if _is_service_seeded_for_current_period(service_id) and annual_limit_client.has_fiscal_year_counts(service_id):
         annual_data = annual_limit_client.get_all_notification_counts(service_id)
         current_app.logger.info(f"[alimit-debug] service {service_id} was seeded. annual_data: {annual_data}")
         return (annual_data, False)

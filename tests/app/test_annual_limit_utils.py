@@ -1,4 +1,7 @@
+from datetime import date
+
 import pytest
+from freezegun import freeze_time
 from notifications_utils.clients.redis.annual_limit import (
     BILLABLE_UNITS_FIELDS,
     NOTIFICATION_FIELDS_V2,
@@ -7,9 +10,11 @@ from notifications_utils.clients.redis.annual_limit import (
 from redis.exceptions import RedisError
 
 from app.annual_limit_utils import (
+    LAST_NIGHTLY_ROLLUP_KEY,
     enqueue_annual_limit_seed,
     get_annual_limit_notifications_v2,
     get_annual_limit_notifications_v3,
+    record_nightly_rollup_completed,
     run_annual_limit_seed,
     seed_data_in_redis,
 )
@@ -21,17 +26,24 @@ from tests.conftest import set_config
 
 class TestAnnualLimitUtils:
     @pytest.mark.parametrize(
-        "redis_value, db_value_year, db_value_day", [(None, 5, [(None, "email", "sent", 1), (None, "sms", "sent", 2)])]
+        "redis_value, db_value_year, db_value_day",
+        [
+            (
+                None,
+                {"sms_count": 5, "email_count": 5, "sms_billable_units": 0},
+                [(None, "email", "sent", 1, 0), (None, "sms", "sent", 2, 0)],
+            )
+        ],
     )
     def test_get_annual_limit_notifications_v2(self, client, mocker, sample_service, redis_value, db_value_year, db_value_day):
+        mocker.patch("app.annual_limit_utils._get_last_nightly_rollup_date", return_value=None)
         mocker.patch("app.annual_limit_client.was_seeded_today", return_value=False)
         mocker.patch("app.annual_limit_client.set_seeded_at")
+        mocker.patch("app.annual_limit_utils.fetch_fiscal_year_totals_for_service", return_value=db_value_year)
         mocker.patch(
-            "app.annual_limit_utils.fetch_notification_status_totals_for_service_by_fiscal_year", return_value=db_value_year
+            "app.annual_limit_utils.fetch_daily_notification_counts_and_billable_units_for_service",
+            return_value=db_value_day,
         )
-        mocker.patch("app.annual_limit_utils.fetch_notification_status_for_service_for_day", return_value=db_value_day)
-        mocker.patch("app.annual_limit_utils.fetch_billable_units_totals_for_service_by_fiscal_year", return_value=0)
-        mocker.patch("app.annual_limit_utils.fetch_billable_units_for_service_for_day", return_value=[])
 
         with set_config(client.application, "REDIS_ENABLED", True):
             result = get_annual_limit_notifications_v2(sample_service.id)
@@ -55,10 +67,11 @@ class TestAnnualLimitUtils:
         and never calls set_seeded_at(). seed_data_in_redis must catch this and call set_seeded_at()
         itself to prevent an infinite re-seeding loop on every API request.
         """
-        mocker.patch("app.annual_limit_utils.fetch_notification_status_totals_for_service_by_fiscal_year", return_value=0)
-        mocker.patch("app.annual_limit_utils.fetch_notification_status_for_service_for_day", return_value=[])
-        mocker.patch("app.annual_limit_utils.fetch_billable_units_totals_for_service_by_fiscal_year", return_value=0)
-        mocker.patch("app.annual_limit_utils.fetch_billable_units_for_service_for_day", return_value=[])
+        mocker.patch(
+            "app.annual_limit_utils.fetch_fiscal_year_totals_for_service",
+            return_value={"sms_count": 0, "email_count": 0, "sms_billable_units": 0},
+        )
+        mocker.patch("app.annual_limit_utils.fetch_daily_notification_counts_and_billable_units_for_service", return_value=[])
 
         mock_seed = mocker.patch("app.annual_limit_client.seed_annual_limit_notifications")
         mock_set_seeded_at = mocker.patch("app.annual_limit_client.set_seeded_at")
@@ -79,13 +92,14 @@ class TestAnnualLimitUtils:
         """When notification counts are non-zero, seed_annual_limit_notifications handles
         set_seeded_at() itself — seed_data_in_redis should NOT call it again.
         """
-        mocker.patch("app.annual_limit_utils.fetch_notification_status_totals_for_service_by_fiscal_year", return_value=5)
         mocker.patch(
-            "app.annual_limit_utils.fetch_notification_status_for_service_for_day",
-            return_value=[(None, "email", "sent", 1), (None, "sms", "sent", 2)],
+            "app.annual_limit_utils.fetch_fiscal_year_totals_for_service",
+            return_value={"sms_count": 5, "email_count": 5, "sms_billable_units": 0},
         )
-        mocker.patch("app.annual_limit_utils.fetch_billable_units_totals_for_service_by_fiscal_year", return_value=0)
-        mocker.patch("app.annual_limit_utils.fetch_billable_units_for_service_for_day", return_value=[])
+        mocker.patch(
+            "app.annual_limit_utils.fetch_daily_notification_counts_and_billable_units_for_service",
+            return_value=[(None, "email", "sent", 1, 0), (None, "sms", "sent", 2, 0)],
+        )
 
         mock_seed = mocker.patch("app.annual_limit_client.seed_annual_limit_notifications")
         mock_set_seeded_at = mocker.patch("app.annual_limit_client.set_seeded_at")
@@ -101,6 +115,80 @@ class TestAnnualLimitUtils:
 
         # set_seeded_at should NOT be called by seed_data_in_redis (it's handled inside seed_annual_limit_notifications)
         mock_set_seeded_at.assert_not_called()
+
+    @freeze_time("2026-12-15T00:05:00")
+    def test_service_stays_seeded_across_midnight_utc_before_nightly_rollup(self, client, mocker, sample_service):
+        """At 00:05 UTC, before the 05:30 UTC nightly rollup advances the marker, a service seeded
+        for the previous rollup should NOT re-seed."""
+        existing_counts = {field: 10 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
+        mocker.patch("app.annual_limit_utils.redis_store.get", return_value=b"2026-12-14")
+        mocker.patch("app.annual_limit_client.get_seeded_at", return_value="2026-12-14")
+        mocker.patch("app.annual_limit_client.has_fiscal_year_counts", return_value=True)
+        mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value=existing_counts)
+        mock_enqueue = mocker.patch("app.annual_limit_utils.enqueue_annual_limit_seed")
+
+        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+
+        assert data == existing_counts
+        assert did_we_seed is False
+        mock_enqueue.assert_not_called()
+
+    @freeze_time("2026-12-15T05:35:00")
+    def test_service_reseeds_after_nightly_rollup_advances(self, client, mocker, sample_service):
+        """Once the nightly rollup advances the marker to 2026-12-15, a service seeded on 2026-12-14
+        triggers an async re-seed."""
+        existing_counts = {field: 10 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
+        mocker.patch("app.annual_limit_utils.redis_store.get", return_value=b"2026-12-15")
+        mocker.patch("app.annual_limit_client.get_seeded_at", return_value="2026-12-14")
+        mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value=existing_counts)
+        mock_enqueue = mocker.patch("app.annual_limit_utils.enqueue_annual_limit_seed", return_value=True)
+
+        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+
+        assert data == existing_counts
+        assert did_we_seed is True
+        mock_enqueue.assert_called_once_with(sample_service.id)
+
+    def test_record_nightly_rollup_completed_writes_marker_in_redis(self, client, mocker):
+        mock_set = mocker.patch("app.annual_limit_utils.redis_store.set")
+        record_nightly_rollup_completed(date(2026, 12, 15))
+        mock_set.assert_called_once_with(LAST_NIGHTLY_ROLLUP_KEY, "2026-12-15")
+
+    @freeze_time("2026-04-01T00:05:00")
+    def test_service_reseeds_at_fiscal_year_rollover_before_nightly_rollup(self, client, mocker, sample_service):
+        """On April 1 between 00:00 and 05:30 UTC, a service seeded on March 31 (prior fiscal year)
+        must re-seed so last year's fiscal totals are not enforced in the new fiscal year."""
+        existing_counts = {field: 10 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
+        mocker.patch("app.annual_limit_utils.redis_store.get", return_value=b"2026-03-31")
+        mocker.patch("app.annual_limit_client.get_seeded_at", return_value="2026-03-31")
+        mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value=existing_counts)
+        mock_enqueue = mocker.patch("app.annual_limit_utils.enqueue_annual_limit_seed", return_value=True)
+
+        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+
+        assert data == existing_counts
+        assert did_we_seed is True
+        mock_enqueue.assert_called_once_with(sample_service.id)
+
+    @freeze_time("2026-12-15T12:00:00")
+    def test_stale_nightly_rollup_marker_falls_back_to_was_seeded_today(self, client, mocker, sample_service):
+        """If the nightly rollup marker is older than yesterday, log a warning and fall back
+        to was_seeded_today() so seeding never freezes permanently."""
+        existing_counts = {field: 10 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
+        mocker.patch("app.annual_limit_utils.redis_store.get", return_value=b"2026-12-13")
+        mock_was_seeded = mocker.patch("app.annual_limit_client.was_seeded_today", return_value=False)
+        mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value=existing_counts)
+        mock_enqueue = mocker.patch("app.annual_limit_utils.enqueue_annual_limit_seed", return_value=True)
+        mock_log_warning = mocker.patch("app.annual_limit_utils.current_app.logger.warning")
+
+        data, did_we_seed = get_annual_limit_notifications_v3(sample_service.id)
+
+        assert data == existing_counts
+        assert did_we_seed is True
+        mock_was_seeded.assert_called_once_with(sample_service.id)
+        mock_enqueue.assert_called_once_with(sample_service.id)
+        mock_log_warning.assert_called_once()
+        assert str(sample_service.id) in mock_log_warning.call_args[0][0]
 
     def test_get_annual_limit_notifications_v3_enqueues_async_seed_when_not_seeded(self, client, mocker, sample_service):
         existing_counts = {field: 3 for field in NOTIFICATION_FIELDS_V2 + BILLABLE_UNITS_FIELDS}
