@@ -45,6 +45,7 @@ from app.models import (
     FactNotificationStatus,
     InboundNumber,
     InboundSms,
+    InternationalSmsRate,
     InvitedOrganisationUser,
     InvitedUser,
     Job,
@@ -604,6 +605,13 @@ def create_rate(start_date, value, notification_type, sms_sending_vehicle="long_
         notification_type=notification_type,
         sms_sending_vehicle=sms_sending_vehicle,
     )
+    db.session.add(rate)
+    db.session.commit()
+    return rate
+
+
+def create_international_sms_rate(prefix, multiplier, valid_from=datetime(2020, 1, 1)):
+    rate = InternationalSmsRate(prefix=prefix, multiplier=multiplier, valid_from=valid_from)
     db.session.add(rate)
     db.session.commit()
     return rate
