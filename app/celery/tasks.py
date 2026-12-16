@@ -512,17 +512,6 @@ def save_smss(
         # If the data is not present in the encrypted data then fallback on whats needed for process_job.
         saved_notifications = persist_notifications(verified_notifications)
         persisted = True
-        current_app.logger.info(
-            f"Saved following notifications into db: {notification_id_queue.keys()} associated with receipt {receipt}"
-        )
-        if not receipt:
-            put_batch_saving_bulk_processed(
-                metrics_logger,
-                1,
-                notification_type=SMS_TYPE,
-                priority=process_type,  # type: ignore
-            )
-
     except SQLAlchemyError as e:
         if retry_mode:
             raise
@@ -534,7 +523,27 @@ def save_smss(
             f"Batch saving: unexpected error persisting notifications {list(notification_id_queue.keys())} "
             f"associated with receipt {receipt}: {e}"
         )
+        if not receipt:
+            if self.request.retries < self.max_retries:
+                retry_signed = [signed for signed, _ in signed_and_verified] + [signed for signed, _ in unsubmitted]
+                raise self.retry(args=(service_id, retry_signed, None), queue=QueueNames.RETRY, exc=e)
+            current_app.logger.error(
+                f"{CeleryErrorCategory.UNKNOWN.value} Batch saving: sms persistence retries exhausted "
+                f"for notifications {list(notification_id_queue.keys())} (service={service_id})"
+            )
         raise
+
+    if persisted:
+        current_app.logger.info(
+            f"Saved following notifications into db: {notification_id_queue.keys()} associated with receipt {receipt}"
+        )
+        if not receipt:
+            put_batch_saving_bulk_processed(
+                metrics_logger,
+                1,
+                notification_type=SMS_TYPE,
+                priority=process_type,  # type: ignore
+            )
 
     try:
         if saved_notifications:
@@ -663,16 +672,6 @@ def save_emails(
         # If the data is not present in the encrypted data then fallback on whats needed for process_job
         saved_notifications = persist_notifications(verified_notifications)
         persisted = True
-        current_app.logger.info(
-            f"Saved following notifications into db: {notification_id_queue.keys()} associated with receipt {receipt}"
-        )
-        if not receipt:
-            put_batch_saving_bulk_processed(
-                metrics_logger,
-                1,
-                notification_type=EMAIL_TYPE,
-                priority=process_type,  # type: ignore
-            )
     except SQLAlchemyError as e:
         if retry_mode:
             raise
@@ -684,7 +683,27 @@ def save_emails(
             f"Batch saving: unexpected error persisting notifications {list(notification_id_queue.keys())} "
             f"associated with receipt {receipt}: {e}"
         )
+        if not receipt:
+            if self.request.retries < self.max_retries:
+                retry_signed = [signed for signed, _ in signed_and_verified] + [signed for signed, _ in unsubmitted]
+                raise self.retry(args=(_service_id, retry_signed, None), queue=QueueNames.RETRY, exc=e)
+            current_app.logger.error(
+                f"{CeleryErrorCategory.UNKNOWN.value} Batch saving: email persistence retries exhausted "
+                f"for notifications {list(notification_id_queue.keys())} (service={_service_id})"
+            )
         raise
+
+    if persisted:
+        current_app.logger.info(
+            f"Saved following notifications into db: {notification_id_queue.keys()} associated with receipt {receipt}"
+        )
+        if not receipt:
+            put_batch_saving_bulk_processed(
+                metrics_logger,
+                1,
+                notification_type=EMAIL_TYPE,
+                priority=process_type,  # type: ignore
+            )
 
     try:
         if saved_notifications:

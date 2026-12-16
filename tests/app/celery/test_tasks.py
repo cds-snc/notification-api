@@ -456,6 +456,90 @@ class TestBatchSaving:
         acknowledge.assert_not_called()
 
     @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_unexpected_csv_persistence_error_retries_original_items(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        recipient = "+16502532221" if template_type == SMS_TYPE else "one@example.com"
+        notifications = [_notification_json(template, to=recipient, row_number=row) for row in range(2)]
+        for notification in notifications:
+            notification["id"] = str(uuid.uuid4())
+        signed = [signer_notification.sign(notification) for notification in notifications]
+        persist_original = tasks.persist_notifications
+        persist = mocker.patch("app.celery.tasks.persist_notifications", side_effect=RuntimeError("unexpected failure"))
+        retry = mocker.patch.object(save_task, "retry", side_effect=Retry)
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+
+        with pytest.raises(Retry):
+            save_task(str(service.id), signed, None)
+
+        retry.assert_called_once()
+        assert retry.call_args.kwargs["args"] == (str(service.id), signed, None)
+        assert retry.call_args.kwargs["queue"] == QueueNames.RETRY
+        assert isinstance(retry.call_args.kwargs["exc"], RuntimeError)
+        assert Notification.query.count() == 0
+        deliver.assert_not_called()
+
+        persist.side_effect = persist_original
+        save_task(*retry.call_args.kwargs["args"])
+
+        assert {str(notification.id) for notification in Notification.query.all()} == {item["id"] for item in notifications}
+        assert {call.args[0][0] for call in deliver.call_args_list} == {item["id"] for item in notifications}
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_csv_persistence_retry_does_not_repeat_successful_preparation_handoff(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        good = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        good["id"] = str(uuid.uuid4())
+        bad = {**good, "id": str(uuid.uuid4()), "template": str(uuid.uuid4())}
+        signed_good, signed_bad = signer_notification.sign(good), signer_notification.sign(bad)
+        handoff = mocker.patch("app.celery.tasks.retry_failed_batch_notification.apply_async")
+        mocker.patch("app.celery.tasks.persist_notifications", side_effect=RuntimeError("unexpected failure"))
+        retry = mocker.patch.object(save_task, "retry", side_effect=Retry)
+
+        with pytest.raises(Retry):
+            save_task(str(service.id), [signed_good, signed_bad], None)
+
+        handoff.assert_called_once_with((signed_bad, str(service.id), template_type), queue=QueueNames.RETRY)
+        assert retry.call_args.kwargs["args"] == (str(service.id), [signed_good], None)
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_exhausted_csv_persistence_retry_alerts_and_raises(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        mocker.patch("app.celery.tasks.persist_notifications", side_effect=RuntimeError("unexpected failure"))
+        mocker.patch.object(save_task, "max_retries", 0)
+        retry = mocker.patch.object(save_task, "retry")
+        alert = mocker.patch.object(current_app.logger, "error")
+
+        with pytest.raises(RuntimeError, match="unexpected failure"):
+            save_task(str(service.id), [signer_notification.sign(notification)], None)
+
+        retry.assert_not_called()
+        assert "CELERY_UNKNOWN_ERROR" in alert.call_args.args[0]
+        assert notification["id"] in alert.call_args.args[0]
+        assert Notification.query.count() == 0
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
+    def test_post_persistence_metric_error_does_not_retry_csv_batch(self, template_type, save_task, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=template_type)
+        notification = _notification_json(template, to="+16502532221" if template_type == SMS_TYPE else "one@example.com")
+        notification["id"] = str(uuid.uuid4())
+        mocker.patch("app.celery.tasks.put_batch_saving_bulk_processed", side_effect=RuntimeError("metric unavailable"))
+        retry = mocker.patch.object(save_task, "retry")
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+
+        with pytest.raises(RuntimeError, match="metric unavailable"):
+            save_task(str(service.id), [signer_notification.sign(notification)], None)
+
+        retry.assert_not_called()
+        assert str(Notification.query.one().id) == notification["id"]
+        deliver.assert_not_called()
+
+    @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
     def test_failed_csv_handoff_still_retries_when_good_item_publish_fails(self, template_type, save_task, mocker):
         service = create_service()
         template = create_template(service=service, template_type=template_type)
