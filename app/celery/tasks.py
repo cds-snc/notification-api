@@ -108,6 +108,10 @@ LIMIT_DAYS = 7
 PAGE_SIZE = 5000
 
 
+class BatchHandoffsExhaustedError(RuntimeError):
+    pass
+
+
 def update_in_progress_jobs():
     jobs = dao_get_in_progress_jobs()
     for job in jobs:
@@ -409,7 +413,7 @@ def _finish_failed_handoffs(
 
     for signed_notification, item_service_id in unsubmitted:
         _record_terminal_batch_failure(signed_notification, item_service_id, notification_type, "retry handoff")
-    raise RuntimeError(f"{len(unsubmitted)} {notification_type} retry handoffs exhausted parent retries")
+    raise BatchHandoffsExhaustedError(f"{len(unsubmitted)} {notification_type} retry handoffs exhausted parent retries")
 
 
 def _verified_batch_inputs(

@@ -39,7 +39,9 @@ from app import (
     signer_personalisation,
 )
 from app.celery import provider_tasks, scheduled_tasks, tasks
+from app.celery.error_registry import CeleryErrorCategory, classify_error
 from app.celery.tasks import (
+    BatchHandoffsExhaustedError,
     _cache_template_files_for_job,
     acknowledge_receipt,
     choose_database_queue,
@@ -627,9 +629,12 @@ class TestBatchSaving:
         deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
         alert = mocker.patch.object(current_app.logger, "error")
 
-        with pytest.raises(RuntimeError, match="retry handoffs exhausted"):
+        with pytest.raises(BatchHandoffsExhaustedError, match="retry handoffs exhausted") as failure:
             save_task(str(service.id), [signer_notification.sign(good), signer_notification.sign(bad)], None)
 
+        category, root_error = classify_error(failure.value)
+        assert category == CeleryErrorCategory.UNKNOWN
+        assert root_error is failure.value
         retry.assert_not_called()
         assert [call.args[0][0] for call in deliver.call_args_list] == [good["id"]]
         assert "CELERY_UNKNOWN_ERROR" in alert.call_args.args[0]
