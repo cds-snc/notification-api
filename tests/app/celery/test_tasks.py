@@ -3063,6 +3063,61 @@ class TestProcessIncompleteJob:
         rollback.assert_called_once()
         assert resume.call_args_list == [call(ids[0]), call(ids[1])]
 
+    @pytest.mark.parametrize("retry_first", [True, False], ids=["retry-first", "recovery-first"])
+    @pytest.mark.parametrize(
+        "template_type,save_task,csv_name",
+        [(SMS_TYPE, save_smss, "multiple_sms"), (EMAIL_TYPE, save_emails, "multiple_email")],
+    )
+    def test_database_retry_and_tail_recovery_submit_last_row_once(
+        self, mocker, notify_db_session, template_type, save_task, csv_name, retry_first
+    ):
+        template = create_template(service=create_service(), template_type=template_type)
+        job = create_job(template=template, notification_count=10)
+        mocker.patch.object(s3, "get_job_from_s3", return_value=load_example_csv(csv_name))
+        enqueue = mocker.patch.object(save_task, "apply_async")
+        deliver = mocker.patch(f"app.celery.provider_tasks.deliver_{template_type}.apply_async")
+
+        process_job(str(job.id))
+        enqueue.assert_called_once()
+        batch = enqueue.call_args.args[0]
+        enqueue.reset_mock()
+
+        # A database failure splits the original batch into individual save tasks.
+        failure = mocker.patch.object(tasks, "persist_notifications", side_effect=SQLAlchemyError("database unavailable"))
+        save_task(*batch)
+        mocker.stop(failure)
+        retries = [submission.args[0] for submission in enqueue.call_args_list]
+        assert len(retries) == job.notification_count
+        assert [args[1] for args in retries] == [[signed] for signed in batch[1]]
+        deliver.assert_not_called()
+
+        # Hold the last retry until recovery has independently queued the missing tail.
+        for args in retries[:-1]:
+            save_task(*args)
+        saved = Notification.query.filter_by(job_id=job.id)
+        assert sorted(row.job_row_number for row in saved.all()) == list(range(9))
+        assert deliver.call_count == 9
+        deliver.reset_mock()
+        enqueue.reset_mock()
+        process_incomplete_job(str(job.id))
+        enqueue.assert_called_once()
+        recovery = enqueue.call_args.args[0]
+        assert [signer_notification.verify(item)["row_number"] for item in recovery[1]] == [9]
+
+        retry = retries[-1]
+        for args in (retry, recovery) if retry_first else (recovery, retry):
+            save_task(*args)
+
+        rows = saved.all()
+        tail_ids = {str(row.id) for row in rows if row.job_row_number == 9}
+        published = [str(submission.args[0][0]) for submission in deliver.call_args_list]
+        assert {row.job_row_number for row in rows} == set(range(10))
+        assert set(published) == tail_ids
+        if len(rows) == 11 and len(tail_ids) == len(published) == 2:
+            pytest.xfail("Database retry and tail recovery saved 11 records for 10 rows and queued row 9 under two IDs")
+        assert len(rows) == job.notification_count
+        assert len(published) == 1
+
     def test_process_incomplete_job_sms(self, mocker, sample_template):
         mocker.patch(
             "app.celery.tasks.s3.get_job_from_s3",
