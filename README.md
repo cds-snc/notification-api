@@ -6,6 +6,8 @@ Contains:
 - asynchronous workers built using Celery to put things into queues and read them off to be processed, sent to providers, updated, etc
 
 
+During the holiday deployment pilot, merging into `dev` builds and deploys an API image to the shared dev environment. Keep pilot PRs off `main`.
+
 ## Functional constraints
 
 - We currently do not support sending of letters
