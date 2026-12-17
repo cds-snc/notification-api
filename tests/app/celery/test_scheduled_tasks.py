@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timedelta
 from unittest.mock import ANY, call
 
@@ -14,7 +15,7 @@ from tests.app.db import (
 )
 
 from app import db, signer_notification
-from app.celery import scheduled_tasks, tasks
+from app.celery import provider_tasks, scheduled_tasks, tasks
 from app.celery.scheduled_tasks import (
     beat_inbox_email_bulk,
     beat_inbox_email_normal,
@@ -34,6 +35,7 @@ from app.celery.scheduled_tasks import (
     send_scheduled_notifications,
     switch_current_sms_provider_on_slow_delivery,
 )
+from app.celery.tasks import save_emails, save_smss
 from app.config import QueueNames, TaskNames
 from app.dao.jobs_dao import dao_get_job_by_id
 from app.dao.notifications_dao import dao_get_scheduled_notifications
@@ -523,6 +525,91 @@ def test_replay_created_notifications(notify_db_session, sample_service, mocker)
     replay_created_notifications()
     email_delivery_queue.assert_called_once_with([str(old_email.id)], queue=QueueNames.SEND_EMAIL_MEDIUM, MessageGroupId=ANY)
     sms_delivery_queue.assert_called_once_with([str(old_sms.id)], queue=QueueNames.SEND_SMS_MEDIUM, MessageGroupId=ANY)
+
+
+@pytest.mark.parametrize(
+    "template_type, save_task, deliver_task, recipient",
+    [
+        ("sms", save_smss, provider_tasks.deliver_sms, "+16502532222"),
+        ("email", save_emails, provider_tasks.deliver_email, "one@example.com"),
+    ],
+)
+def test_replay_recovers_notification_saved_before_delivery_publish(
+    notify_db_session, sample_service, mocker, template_type, save_task, deliver_task, recipient
+):
+    template = create_template(service=sample_service, template_type=template_type)
+    notification_id = str(uuid.uuid4())
+    signed = signer_notification.sign(
+        {
+            "id": notification_id,
+            "template": str(template.id),
+            "template_version": template.version,
+            "service_id": str(sample_service.id),
+            "to": recipient,
+            "personalisation": {},
+        }
+    )
+    delivery_queue = mocker.patch(f"app.celery.provider_tasks.{deliver_task.__name__}.apply_async")
+    acknowledge = mocker.patch("app.celery.tasks.acknowledge_receipt")
+    mocker.patch("app.celery.tasks.try_to_send_notifications_to_queue", side_effect=RuntimeError("worker stopped"))
+
+    with pytest.raises(RuntimeError, match="worker stopped"):
+        save_task(None, [signed], uuid.uuid4())
+
+    saved = Notification.query.one()
+    assert str(saved.id) == notification_id
+    delivery_queue.assert_not_called()
+    acknowledge.assert_not_called()
+
+    saved.created_at = datetime.utcnow() - timedelta(hours=4, minutes=16)
+    db.session.commit()
+    replay_created_notifications()
+
+    assert [call.args[0][0] for call in delivery_queue.call_args_list] == [notification_id]
+    assert Notification.query.count() == 1
+
+
+@pytest.mark.parametrize(
+    "template_type, save_task, deliver_task, recipient, provider_method",
+    [
+        ("sms", save_smss, provider_tasks.deliver_sms, "+16502532222", "app.aws_sns_client.send_sms"),
+        ("email", save_emails, provider_tasks.deliver_email, "one@example.com", "app.aws_ses_client.send_email"),
+    ],
+)
+def test_replay_of_queued_created_notification_does_not_send_twice_sequentially(
+    notify_db_session, sample_service, mocker, template_type, save_task, deliver_task, recipient, provider_method
+):
+    template = create_template(service=sample_service, template_type=template_type)
+    notification_id = str(uuid.uuid4())
+    signed = signer_notification.sign(
+        {
+            "id": notification_id,
+            "template": str(template.id),
+            "template_version": template.version,
+            "service_id": str(sample_service.id),
+            "to": recipient,
+            "personalisation": {},
+        }
+    )
+    delivery_queue = mocker.patch(f"app.celery.provider_tasks.{deliver_task.__name__}.apply_async")
+    provider_send = mocker.patch(provider_method, return_value="provider-reference")
+    if template_type == "email":
+        mocker.patch("app.delivery.send_to_providers.bounce_rate_client")
+
+    save_task(None, [signed], uuid.uuid4())
+    saved = Notification.query.one()
+    assert saved.status == "created"
+    saved.created_at = datetime.utcnow() - timedelta(hours=4, minutes=16)
+    db.session.commit()
+
+    replay_created_notifications()
+    assert [call.args[0][0] for call in delivery_queue.call_args_list] == [notification_id, notification_id]
+
+    deliver_task(notification_id)
+    deliver_task(notification_id)
+
+    provider_send.assert_called_once()
+    assert Notification.query.one().status != "created"
 
 
 def test_check_job_status_task_does_not_raise_error(sample_template):

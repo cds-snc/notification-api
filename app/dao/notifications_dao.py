@@ -334,6 +334,15 @@ def get_notification_count_for_job(service_id, job_id):
 
 
 @statsd(namespace="dao")
+def get_job_row_progress(service_id, job_id):
+    return (
+        db.session.query(func.max(Notification.job_row_number), func.count(func.distinct(Notification.job_row_number)))
+        .filter(Notification.service_id == service_id, Notification.job_id == job_id)
+        .one()
+    )
+
+
+@statsd(namespace="dao")
 def get_notification_with_personalisation(service_id, notification_id, key_type):
     filter_dict = {"service_id": service_id, "id": notification_id}
     if key_type:
@@ -353,6 +362,14 @@ def get_notification_by_id(notification_id, service_id=None, _raise=False) -> No
         filters.append(Notification.service_id == service_id)
     query = db.on_reader().query(Notification).filter(*filters)
     return query.one() if _raise else query.first()
+
+
+@statsd(namespace="dao")
+def get_existing_notification_ids(notification_ids: list[str]) -> set[str]:
+    return {
+        str(notification_id)
+        for (notification_id,) in db.on_reader().query(Notification.id).filter(Notification.id.in_(notification_ids)).all()
+    }
 
 
 @statsd(namespace="dao")
