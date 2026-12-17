@@ -328,14 +328,32 @@ def _record_terminal_batch_failure(
 ) -> None:
     """Record an exhausted item as technical-failure when safe; otherwise log for investigation."""
     notification_id = None
+    context = f"service={service_id}, type={notification_type}"
+    failure_check = "signature verification"
+    failure_detail = ""
     try:
         payload = signer_notification.verify(signed_notification)
         notification_id = payload.get("id")
+        context += (
+            f", payload_service={payload.get('service_id')}, template={payload.get('template')}, "
+            f"job={payload.get('job')}, row={payload.get('row_number')}"
+        )
+        failure_check = "notification ID"
+        if not notification_id:
+            raise ValueError("Missing notification ID for a technical-failure row")
+        failure_check = "recipient presence"
+        if not payload.get("to"):
+            raise ValueError("Missing recipient for a technical-failure row")
+        failure_check = "template lookup"
         template = dao_get_template_by_id(payload.get("template"), payload.get("template_version"))
+        failure_check = "service lookup"
         service = dao_fetch_service_by_id(payload.get("service_id", service_id))
-        if not notification_id or not payload.get("to") or template.service_id != service.id:
-            raise ValueError("Insufficient verified notification data for a technical-failure row")
+        failure_check = "template/service match"
+        if template.service_id != service.id:
+            raise ValueError("Template and service do not match for a technical-failure row")
+        failure_check = "existing notification lookup"
         if not Notification.query.filter_by(id=notification_id).first():
+            failure_check = "technical-failure insert"
             dao_create_notification(
                 Notification(
                     id=UUID(notification_id),
@@ -353,14 +371,16 @@ def _record_terminal_batch_failure(
                     status=NOTIFICATION_TECHNICAL_FAILURE,
                 )
             )
-    except Exception:
+    except Exception as exc:
+        failure_detail = f"; terminal row failed at {failure_check}"
         current_app.logger.exception(
-            f"Batch saving: could not record technical-failure for notification {notification_id}; "
+            f"Batch saving: could not record technical-failure for notification {notification_id} "
+            f"({context}); failed at {failure_check} ({type(exc).__name__}); "
             "manual investigation required"
         )
     current_app.logger.error(
         f"{CeleryErrorCategory.UNKNOWN.value} Batch saving: notification {notification_id} "
-        f"exhausted {reason} retries (service={service_id}, type={notification_type})"
+        f"exhausted {reason} retries ({context}){failure_detail}"
     )
 
 

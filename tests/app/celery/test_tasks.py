@@ -721,8 +721,63 @@ class TestBatchSaving:
 
         assert Notification.query.count() == 0
         assert "could not record technical-failure" in fallback_log.call_args.args[0]
+        assert f"template={notification['template']}" in fallback_log.call_args.args[0]
+        assert "failed at template lookup" in fallback_log.call_args.args[0]
         assert "CELERY_UNKNOWN_ERROR" in alert_log.call_args.args[0]
         assert notification["id"] in alert_log.call_args.args[0]
+
+    @pytest.mark.parametrize(
+        "invalid_field, failed_check",
+        [
+            ("id", "notification ID"),
+            ("to", "recipient presence"),
+            ("service_id", "template/service match"),
+        ],
+    )
+    def test_terminal_failure_logs_verified_context_without_recipient(self, invalid_field, failed_check, mocker):
+        service = create_service()
+        template = create_template(service=service, template_type=SMS_TYPE)
+        other_service = create_service(service_name="Other service")
+        job = create_job(template=template)
+        notification = _notification_json(template, to="+16502532221", job_id=job.id, row_number=2)
+        notification["id"] = str(uuid.uuid4())
+        notification["service_id"] = str(service.id)
+        notification[invalid_field] = str(other_service.id) if invalid_field == "service_id" else None
+        fallback_log = mocker.patch.object(current_app.logger, "exception")
+        alert_log = mocker.patch.object(current_app.logger, "error")
+
+        tasks._record_terminal_batch_failure(
+            signer_notification.sign(notification), str(service.id), SMS_TYPE, "preparation/persistence"
+        )
+
+        assert Notification.query.count() == 0
+        failure_message = fallback_log.call_args.args[0]
+        alert_message = alert_log.call_args.args[0]
+        for message in (failure_message, alert_message):
+            assert f"template={template.id}" in message
+            assert f"job={job.id}" in message
+            assert "row=2" in message
+            assert f"payload_service={notification['service_id']}" in message
+            assert "+16502532221" not in message
+        assert f"failed at {failed_check}" in failure_message
+        assert f"terminal row failed at {failed_check}" in alert_message
+
+    def test_terminal_failure_bad_signature_logs_only_task_context(self, mocker):
+        fallback_log = mocker.patch.object(current_app.logger, "exception")
+        alert_log = mocker.patch.object(current_app.logger, "error")
+        service_id = str(uuid.uuid4())
+
+        tasks._record_terminal_batch_failure("invalid signature", service_id, SMS_TYPE, "preparation/persistence")
+
+        assert "failed at signature verification" in fallback_log.call_args.args[0]
+        assert "terminal row failed at signature verification" in alert_log.call_args.args[0]
+        for message in (fallback_log.call_args.args[0], alert_log.call_args.args[0]):
+            assert f"service={service_id}" in message
+            assert "payload_service=" not in message
+            assert "template=" not in message
+            assert "job=" not in message
+            assert "row=" not in message
+            assert "invalid signature" not in message
 
     @pytest.mark.parametrize("template_type, save_task", [(SMS_TYPE, save_smss), (EMAIL_TYPE, save_emails)])
     def test_delivery_queue_failure_does_not_acknowledge_redis_receipt(self, template_type, save_task, mocker):
