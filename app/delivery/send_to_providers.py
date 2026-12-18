@@ -9,6 +9,7 @@ from uuid import UUID
 
 import phonenumbers
 from flask import current_app
+from notifications_utils.email_assets import embedded_email_assets
 from notifications_utils.recipients import (
     validate_and_format_email_address,
     validate_and_format_phone_number,
@@ -53,7 +54,11 @@ from app.exceptions import (
     PinpointConflictException,
     PinpointValidationException,
 )
-from app.inline_images import get_inline_image_mime_type, is_service_allowed_inline_images
+from app.inline_images import (
+    get_inline_image_mime_type,
+    is_service_allowed_inline_images,
+    should_embed_branding_images,
+)
 from app.models import (
     BRANDING_BOTH_EN,
     BRANDING_BOTH_FR,
@@ -609,6 +614,7 @@ def send_email_to_provider(notification: Notification):
         if os.environ.get("USE_LOCAL_JINJA_TEMPLATES") == "True"
         else None
     )
+    embed_branding_images = should_embed_branding_images(notification.to)
     html_email = HTMLEmailTemplate(
         template_dict,
         values=personalisation_data,
@@ -617,6 +623,7 @@ def send_email_to_provider(notification: Notification):
         asset_domain=current_app.config["ASSET_DOMAIN"],
         **get_html_email_options(service, template_obj),
         **({"enable_inline_images": True} if inline_images else {}),
+        **({"embed_email_assets": True} if embed_branding_images else {}),
     )
 
     plain_text_email = PlainTextEmailTemplate(template_dict, values=personalisation_data)
@@ -654,17 +661,20 @@ def send_email_to_provider(notification: Notification):
 
         from_address = get_from_address(friendly_from=service.name, email_from=service.email_from, sending_domain=sending_domain)
         email_reply_to = notification.reply_to_text
+        html_body = str(html_email)
+        branding_images = embedded_email_assets(html_body) if embed_branding_images else []
+        all_inline_images = inline_images + branding_images
 
         reference = provider.send_email(
             from_address,
             validate_and_format_email_address(notification.to),
             plain_text_email.subject,
             body=str(plain_text_email),
-            html_body=str(html_email),
+            html_body=html_body,
             reply_to_address=validate_and_format_email_address(email_reply_to) if email_reply_to else None,
             attachments=attachments,
             extra_headers=_get_unsubscribe_headers(unsubscribe_link_for_header),
-            **({"inline_images": inline_images} if inline_images else {}),
+            **({"inline_images": all_inline_images} if all_inline_images else {}),
         )
         check_service_over_bounce_rate_old(service.id) if current_app.config[
             "TEST_OLD_BOUNCE_RATE"
