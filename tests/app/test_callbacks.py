@@ -2,14 +2,16 @@ import json
 
 import pytest
 from notifications_utils.safe_https import (
+    DNSAddressResolver,
     HTTPSPolicyError,
     HTTPSResponse,
     HTTPSTransportError,
     ResolvedAddress,
     SafeHTTPSClient,
+    SystemAddressResolver,
 )
 
-from app.callbacks import CallbackHTTPError, callback_origin, post_callback
+from app.callbacks import CallbackHTTPError, callback_origin, get_callback_resolver, post_callback
 
 
 class Resolver:
@@ -116,3 +118,31 @@ def test_post_callback_propagates_real_safe_transport_failure(mocker):
     assert error.value.category == "transport"
     assert connector.calls
     client.close()
+
+
+def test_get_callback_resolver_defaults_to_bounded_dns_resolver(notify_api):
+    with notify_api.app_context():
+        resolver = get_callback_resolver()
+
+    assert isinstance(resolver, DNSAddressResolver)
+    assert resolver.timeout == 2.0
+    assert resolver.lifetime == 5.0
+
+
+def test_get_callback_resolver_applies_configured_timeouts_and_system_fallback(notify_api, mocker):
+    with notify_api.app_context():
+        mocker.patch.dict(
+            notify_api.config,
+            {
+                "CALLBACK_DNS_TIMEOUT_SECONDS": 1.25,
+                "CALLBACK_DNS_LIFETIME_SECONDS": 3.5,
+            },
+        )
+        bounded_resolver = get_callback_resolver()
+        assert isinstance(bounded_resolver, DNSAddressResolver)
+        assert bounded_resolver.timeout == 1.25
+        assert bounded_resolver.lifetime == 3.5
+
+        mocker.patch.dict(notify_api.config, {"CALLBACK_DNS_USE_SYSTEM_RESOLVER": True})
+        fallback_resolver = get_callback_resolver()
+        assert isinstance(fallback_resolver, SystemAddressResolver)

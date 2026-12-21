@@ -2,9 +2,41 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from notifications_utils.safe_https import SafeHTTPSClient
+from flask import current_app, has_app_context
+from notifications_utils.safe_https import (
+    AddressResolver,
+    DNSAddressResolver,
+    SafeHTTPSClient,
+    SystemAddressResolver,
+)
 
-safe_https_client = SafeHTTPSClient()
+from app.config import Config
+
+
+def get_callback_resolver() -> AddressResolver:
+    config = current_app.config if has_app_context() else None
+    use_system_resolver = bool(
+        config.get("CALLBACK_DNS_USE_SYSTEM_RESOLVER", Config.CALLBACK_DNS_USE_SYSTEM_RESOLVER)
+        if config is not None
+        else Config.CALLBACK_DNS_USE_SYSTEM_RESOLVER
+    )
+    if use_system_resolver:
+        return SystemAddressResolver()
+
+    timeout = float(
+        config.get("CALLBACK_DNS_TIMEOUT_SECONDS", Config.CALLBACK_DNS_TIMEOUT_SECONDS)
+        if config is not None
+        else Config.CALLBACK_DNS_TIMEOUT_SECONDS
+    )
+    lifetime = float(
+        config.get("CALLBACK_DNS_LIFETIME_SECONDS", Config.CALLBACK_DNS_LIFETIME_SECONDS)
+        if config is not None
+        else Config.CALLBACK_DNS_LIFETIME_SECONDS
+    )
+    return DNSAddressResolver(timeout=timeout, lifetime=lifetime)
+
+
+safe_https_client = SafeHTTPSClient(resolver=get_callback_resolver())
 
 
 def callback_origin(url: str) -> str:

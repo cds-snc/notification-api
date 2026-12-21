@@ -1,7 +1,14 @@
 import uuid
 
 import pytest
-from notifications_utils.safe_https import HTTPSPolicyError, HTTPSTransportError, ResolvedAddress
+from notifications_utils.safe_https import (
+    DNS_RESOLUTION_FAILED,
+    DNSAddressResolver,
+    HTTPSPolicyError,
+    HTTPSTransportError,
+    ResolvedAddress,
+    SystemAddressResolver,
+)
 from notifications_utils.safe_https import validate as real_validate
 
 from app.models import ServiceCallbackApi, ServiceInboundApi
@@ -247,8 +254,8 @@ def test_validate_callback_url_rejects_localhost_urls(url, mocker, mock_callback
 
     mock_callback_url_validation.side_effect = real_validate
     mocker.patch(
-        "notifications_utils._safe_https.resolver.SystemAddressResolver.resolve",
-        return_value=(ResolvedAddress.from_ip("127.0.0.1"),),
+        "app.service.callback_url_validation.get_callback_resolver",
+        return_value=mocker.Mock(resolve=mocker.Mock(return_value=(ResolvedAddress.from_ip("127.0.0.1"),))),
     )
 
     with pytest.raises(InvalidRequest):
@@ -290,8 +297,8 @@ def test_localhost_is_rejected_without_dns_lookup(mock_callback_url_validation):
 def test_create_inbound_api_rejects_localhost(admin_request, sample_service, url, mocker, mock_callback_url_validation):
     mock_callback_url_validation.side_effect = real_validate
     mocker.patch(
-        "notifications_utils._safe_https.resolver.SystemAddressResolver.resolve",
-        return_value=(ResolvedAddress.from_ip("127.0.0.1"),),
+        "app.service.callback_url_validation.get_callback_resolver",
+        return_value=mocker.Mock(resolve=mocker.Mock(return_value=(ResolvedAddress.from_ip("127.0.0.1"),))),
     )
     data = {
         "url": url,
@@ -320,8 +327,8 @@ def test_create_inbound_api_rejects_localhost(admin_request, sample_service, url
 def test_create_callback_api_rejects_localhost(admin_request, sample_service, url, mocker, mock_callback_url_validation):
     mock_callback_url_validation.side_effect = real_validate
     mocker.patch(
-        "notifications_utils._safe_https.resolver.SystemAddressResolver.resolve",
-        return_value=(ResolvedAddress.from_ip("127.0.0.1"),),
+        "app.service.callback_url_validation.get_callback_resolver",
+        return_value=mocker.Mock(resolve=mocker.Mock(return_value=(ResolvedAddress.from_ip("127.0.0.1"),))),
     )
     data = {
         "url": url,
@@ -504,3 +511,52 @@ def test_callback_token_update_does_not_resolve_existing_url(
     )
     mock_callback_url_validation.assert_not_called()
     assert callback.bearer_token == "new-secret-token"
+
+
+def test_validate_callback_url_uses_configured_resolver_and_maps_dns_timeout(notify_api, mocker, mock_callback_url_validation):
+    from app.service.callback_url_validation import CallbackURLError, validate_callback_url
+
+    mock_callback_url_validation.side_effect = real_validate
+    failing_resolve = mocker.patch.object(
+        DNSAddressResolver,
+        "resolve",
+        side_effect=HTTPSTransportError(
+            DNS_RESOLUTION_FAILED,
+            details={"exception_type": "LifetimeTimeout", "hostname": "callback.example", "port": 443},
+        ),
+    )
+
+    with notify_api.app_context():
+        mocker.patch.dict(
+            notify_api.config,
+            {"CALLBACK_DNS_TIMEOUT_SECONDS": 1.5, "CALLBACK_DNS_LIFETIME_SECONDS": 3.0},
+        )
+        with pytest.raises(CallbackURLError) as exc_info:
+            validate_callback_url("https://callback.example/hook")
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.message["code"] == "callback_url_unresolvable"
+    failing_resolve.assert_called_once_with("callback.example", 443)
+    _, kwargs = mock_callback_url_validation.call_args
+    assert isinstance(kwargs["resolver"], DNSAddressResolver)
+    assert kwargs["resolver"].timeout == 1.5
+    assert kwargs["resolver"].lifetime == 3.0
+
+
+def test_validate_callback_url_supports_system_resolver_fallback(notify_api, mocker, mock_callback_url_validation):
+    from app.service.callback_url_validation import validate_callback_url
+
+    mock_callback_url_validation.side_effect = real_validate
+    system_resolve = mocker.patch.object(
+        SystemAddressResolver,
+        "resolve",
+        return_value=(ResolvedAddress.from_ip("93.184.216.34"),),
+    )
+
+    with notify_api.app_context():
+        mocker.patch.dict(notify_api.config, {"CALLBACK_DNS_USE_SYSTEM_RESOLVER": True})
+        validate_callback_url("https://callback.example/hook")
+
+    system_resolve.assert_called_once_with("callback.example", 443)
+    _, kwargs = mock_callback_url_validation.call_args
+    assert isinstance(kwargs["resolver"], SystemAddressResolver)

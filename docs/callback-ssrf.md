@@ -26,11 +26,17 @@ For a DNS lookup failure or no DNS answers, the API returns HTTP 503:
 }
 ```
 
-DNS failures can be transient resolver outages; clients must treat 503 as a
-system failure, not a permanent URL-policy rejection. Other server and transport
-failures must also retain generic system-error handling. Validate a URL on
-creation or when it changes; token-only updates and reactivation do not
-revalidate the existing URL.
+DNS failures (including bounded DNS lookup timeouts) can be transient resolver
+outages; clients must treat 503 as a system failure, not a permanent URL-policy
+rejection. Preflight validation and outbound callback delivery both default to
+`DNSAddressResolver` (`CALLBACK_DNS_TIMEOUT_SECONDS=2.0`,
+`CALLBACK_DNS_LIFETIME_SECONDS=5.0`) so slow or non-responsive authoritative DNS
+servers cannot hold workers indefinitely. Setting
+`CALLBACK_DNS_USE_SYSTEM_RESOLVER=true` switches resolution back to
+`SystemAddressResolver` (`socket.getaddrinfo`) while retaining the same SSRF and
+numeric-connection guarantees. Other server and transport failures must also
+retain generic system-error handling. Validate a URL on creation or when it
+changes; token-only updates and reactivation do not revalidate the existing URL.
 
 Delivery-status, complaint, and inbound-SMS callback workers use the shared
 pooled `SafeHTTPSClient` for the complete POST exchange. Redirects are

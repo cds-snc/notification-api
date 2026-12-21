@@ -10,6 +10,7 @@ from notifications_utils.safe_https import (
     validate as validate_safe_https_url,
 )
 
+from app.callbacks import get_callback_resolver
 from app.errors import InvalidRequest
 
 CALLBACK_URL_POLICY_MESSAGE = (
@@ -32,7 +33,7 @@ def validate_callback_url(url: str) -> None:
         raise CallbackURLError("callback_url_not_allowed", CALLBACK_URL_POLICY_MESSAGE, 400)
 
     try:
-        validate_safe_https_url(url)
+        validate_safe_https_url(url, resolver=get_callback_resolver())
     except HTTPSPolicyError:
         raise CallbackURLError(
             "callback_url_not_allowed",
