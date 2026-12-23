@@ -112,27 +112,31 @@ def build_notifications_query(service_id, notification_type, language, notificat
 
     # Map statuses for translation
     translate = Translate(language).translate
-    # Provider-failure logic for email
-    provider_failure_email = case(
-        (inner_query.c.feedback_subtype.in_(["suppressed", "on-account-suppression-list"]), "Blocked"), else_="No such address"
+    # Permanent-failure logic for email
+    permanent_failure_email = case(
+        (
+            inner_query.c.feedback_subtype.in_(["suppressed", "on-account-suppression-list"]),
+            translate("Blocked"),
+        ),
+        else_=translate("No such address"),
     )
     # Provider-failure logic for sms
     provider_failure_sms = case(
         (
             inner_query.c.feedback_reason.in_(["NO_ORIGINATION_IDENTITIES_FOUND", "DESTINATION_COUNTRY_BLOCKED"]),
-            "Can't send to this international number",
+            translate("Can't send to this international number"),
         ),
-        else_="No such number",
+        else_=translate("No such number"),
     )
 
     email_status_cases = [(inner_query.c.status == k, translate(v)) for k, v in EMAIL_STATUS_FORMATTED.items()]
     sms_status_cases = [(inner_query.c.status == k, translate(v)) for k, v in SMS_STATUS_FORMATTED.items()]
-    # Add provider-failure logic
+    # Add the failure statuses whose label depends on the provider feedback
     if notification_type == "email":
-        email_status_cases.append((inner_query.c.status == "provider-failure", translate(provider_failure_email)))
+        email_status_cases.append((inner_query.c.status == "permanent-failure", permanent_failure_email))
         status_expr = case(*email_status_cases, else_=inner_query.c.status)
     elif notification_type == "sms":
-        sms_status_cases.append((inner_query.c.status == "provider-failure", translate(provider_failure_sms)))
+        sms_status_cases.append((inner_query.c.status == "provider-failure", provider_failure_sms))
         status_expr = case(*sms_status_cases, else_=inner_query.c.status)
     else:
         status_expr = inner_query.c.status
