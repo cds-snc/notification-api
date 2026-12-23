@@ -28,7 +28,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSON, JSONB, UUID
 from sqlalchemy.ext.associationproxy import association_proxy
 from sqlalchemy.ext.declarative import declared_attr
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, validates
+from sqlalchemy.orm import Mapped, configure_mappers, validates
 
 from app import (
     DATETIME_FORMAT,
@@ -141,6 +141,13 @@ class HistoryModel:
 
 class BaseModel(db.Model):  # type: ignore[misc, name-defined]
     __abstract__ = True
+
+
+def _drop_unknown_fields(model: type, fields: dict[str, Any]) -> dict[str, Any]:
+    """Drop keys the model does not define, as cached JSON can be written by a different release."""
+    # hasattr() cannot see backref attributes until the mappers are configured
+    configure_mappers()
+    return {key: value for key, value in fields.items() if hasattr(model, key)}
 
 
 class User(BaseModel):
@@ -695,7 +702,7 @@ class Service(BaseModel, Versioned):
         fields["email_annual_limit"] = fields.get("email_annual_limit", DEFAULT_EMAIL_ANNUAL_LIMIT)
         fields["sms_annual_limit"] = fields.get("sms_annual_limit", DEFAULT_SMS_ANNUAL_LIMIT)
 
-        return cls(**fields)
+        return cls(**_drop_unknown_fields(cls, fields))
 
     def get_inbound_number(self):
         if self.inbound_number and self.inbound_number.active:
@@ -1281,7 +1288,7 @@ class TemplateBase(BaseModel):
         fields["created_by_id"] = fields.pop("created_by", None)
         fields.pop("redact_personalisation", None)
         fields.pop("reply_to_text", None)
-        return cls(**fields)
+        return cls(**_drop_unknown_fields(cls, fields))
 
     @declared_attr
     def service_id(cls):
