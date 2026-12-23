@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import pytest
 from freezegun import freeze_time
 from sqlalchemy.exc import IntegrityError
@@ -428,3 +431,13 @@ def test_file_size_mib_converts_fractional_mebibytes():
     file_model = Files(file_size=int(3.5 * 1024 * 1024))
 
     assert file_model.file_size_mib == 3.5
+
+
+def test_drop_unknown_fields_keeps_backref_fields_before_mappers_are_configured():
+    # needs a fresh interpreter, as the mappers are already configured in this one
+    script = (
+        "from app.models import Service, _drop_unknown_fields\n"
+        "assert _drop_unknown_fields(Service, {'api_keys': [], 'unknown': 1}) == {'api_keys': []}"
+    )
+
+    subprocess.run([sys.executable, "-c", script], check=True)
