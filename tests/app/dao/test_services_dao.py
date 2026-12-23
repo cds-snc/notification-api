@@ -637,6 +637,19 @@ def test_get_service_by_id_uses_redis_cache_when_use_cache_specified(notify_db_s
     assert str(sample_service.id) == service.id
 
 
+def test_get_service_by_id_ignores_unknown_fields_in_cached_data(notify_db_session, mocker):
+    sample_service = create_service(service_name="testing", email_from="testing")
+    data = service_schema.dump(sample_service)
+    data["field_from_another_release"] = "some value"
+    mocker.patch.object(redis_store, "get", return_value=json.dumps({"data": data}, default=str).encode("utf-8"))
+
+    service = dao_fetch_service_by_id(sample_service.id, use_cache=True)
+
+    assert service.id == str(sample_service.id)
+    assert service.name == "testing"
+    assert not hasattr(service, "field_from_another_release")
+
+
 def test_create_service_returns_service_with_default_permissions(notify_db_session):
     service = create_service(service_name="testing", email_from="testing", service_permissions=None)
 

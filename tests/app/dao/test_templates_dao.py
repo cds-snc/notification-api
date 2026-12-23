@@ -359,6 +359,21 @@ def test_get_template_id_with_specific_version_from_redis(sample_service, mocker
     assert isinstance(template, TemplateHistory)
 
 
+@pytest.mark.parametrize("version, expected_model", [(None, Template), (1, TemplateHistory)])
+def test_get_template_by_id_ignores_unknown_fields_in_cached_data(sample_service, mocker, version, expected_model):
+    sample_template = create_template(template_name="Test Template", service=sample_service)
+    data = template_schema.dump(sample_template)
+    data["field_from_another_release"] = "some value"
+    mocker.patch.object(redis_store, "get", return_value=json.dumps({"data": data}, default=str).encode("utf-8"))
+
+    template = dao_get_template_by_id(sample_template.id, version=version, use_cache=True)
+
+    assert isinstance(template, expected_model)
+    assert template.id == str(sample_template.id)
+    assert template.name == "Test Template"
+    assert not hasattr(template, "field_from_another_release")
+
+
 def test_get_template_by_id_and_service(sample_service):
     sample_template = create_template(template_name="Test Template", service=sample_service)
     template = dao_get_template_by_id_and_service_id(template_id=sample_template.id, service_id=sample_service.id)
