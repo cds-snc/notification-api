@@ -4,13 +4,20 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 from uuid import UUID
 
+import pytest
+
 from app.report.utils import (
     Translate,
     build_notifications_query,
     generate_csv_from_notifications,
     send_requested_report_ready,
 )
-from tests.app.conftest import create_sample_email_template, create_sample_notification, create_sample_service
+from tests.app.conftest import (
+    create_sample_email_template,
+    create_sample_notification,
+    create_sample_service,
+    create_sample_template,
+)
 
 
 def test_translate_en():
@@ -260,3 +267,59 @@ class TestNotificationReportIntegration:
         assert len(rows) == 2  # Only delivered and failed notifications
         assert set(r["Recipient"] for r in rows) == {"user1@example.com", "user2@example.com"}
         assert set(r["Status"] for r in rows) == {"Delivered", "Failed"}
+
+    @pytest.mark.parametrize(
+        "feedback_subtype, expected_en, expected_fr",
+        [
+            (None, "No such address", "Adresse inexistante"),
+            ("general", "No such address", "Adresse inexistante"),
+            ("suppressed", "Blocked", "Message bloqué"),
+            ("on-account-suppression-list", "Blocked", "Message bloqué"),
+        ],
+    )
+    def test_email_permanent_failure_status_is_formatted_and_translated(
+        self, notify_db, notify_db_session, sample_user, feedback_subtype, expected_en, expected_fr
+    ):
+        service = create_sample_service(notify_db, notify_db_session, user=sample_user)
+        template = create_sample_email_template(notify_db, notify_db_session, service=service)
+        notification = create_sample_notification(
+            notify_db, notify_db_session, service=service, template=template, status="permanent-failure"
+        )
+        notification.feedback_subtype = feedback_subtype
+        notify_db.session.commit()
+
+        row_en = build_notifications_query(service.id, "email", "en").one()
+        row_fr = build_notifications_query(service.id, "email", "fr").one()
+
+        assert row_en._mapping["Status"] == expected_en == notification.formatted_status
+        assert row_fr._mapping["État"] == expected_fr
+
+    @pytest.mark.parametrize(
+        "feedback_reason, expected_en, expected_fr",
+        [
+            (None, "No such number", "Numéro inexistant"),
+            ("OTHER_REASON", "No such number", "Numéro inexistant"),
+            # no French translation exists for this label yet
+            (
+                "DESTINATION_COUNTRY_BLOCKED",
+                "Can't send to this international number",
+                "Can't send to this international number",
+            ),
+        ],
+    )
+    def test_sms_provider_failure_status_is_formatted_and_translated(
+        self, notify_db, notify_db_session, sample_user, feedback_reason, expected_en, expected_fr
+    ):
+        service = create_sample_service(notify_db, notify_db_session, user=sample_user)
+        template = create_sample_template(notify_db, notify_db_session, service=service)
+        notification = create_sample_notification(
+            notify_db, notify_db_session, service=service, template=template, status="provider-failure"
+        )
+        notification.feedback_reason = feedback_reason
+        notify_db.session.commit()
+
+        row_en = build_notifications_query(service.id, "sms", "en").one()
+        row_fr = build_notifications_query(service.id, "sms", "fr").one()
+
+        assert row_en._mapping["Status"] == expected_en == notification.formatted_status
+        assert row_fr._mapping["État"] == expected_fr
