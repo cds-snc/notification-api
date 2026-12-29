@@ -13,6 +13,7 @@ from notifications_utils.safe_https import validate as real_validate
 
 from app.models import ServiceCallbackApi, ServiceInboundApi
 from tests.app.db import create_service_callback_api, create_service_inbound_api
+from tests.conftest import set_config
 
 
 @pytest.fixture(autouse=True)
@@ -248,6 +249,7 @@ class TestSuspendCallbackApi:
         "https://sub.localhost/callback",
     ],
 )
+@pytest.mark.usefixtures("notify_api")
 def test_validate_callback_url_rejects_localhost_urls(url, mocker, mock_callback_url_validation):
     from app.errors import InvalidRequest
     from app.service.callback_url_validation import validate_callback_url
@@ -269,6 +271,7 @@ def test_validate_callback_url_rejects_localhost_urls(url, mocker, mock_callback
         "https://[2606:4700:4700::1111]/callback",
     ],
 )
+@pytest.mark.usefixtures("notify_api")
 def test_validate_callback_url_allows_public_addresses(url, mock_callback_url_validation):
     from app.service.callback_url_validation import validate_callback_url
 
@@ -276,6 +279,7 @@ def test_validate_callback_url_allows_public_addresses(url, mock_callback_url_va
     validate_callback_url(url)
 
 
+@pytest.mark.usefixtures("notify_api")
 def test_localhost_is_rejected_without_dns_lookup(mock_callback_url_validation):
     from app.errors import InvalidRequest
     from app.service.callback_url_validation import validate_callback_url
@@ -560,3 +564,54 @@ def test_validate_callback_url_supports_system_resolver_fallback(notify_api, moc
     system_resolve.assert_called_once_with("callback.example", 443)
     _, kwargs = mock_callback_url_validation.call_args
     assert isinstance(kwargs["resolver"], SystemAddressResolver)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["service_callback.create_service_inbound_api", "service_callback.create_service_callback_api"],
+)
+def test_create_api_without_ssrf_protection_accepts_private_address(
+    notify_api, admin_request, sample_service, mock_callback_url_validation, endpoint
+):
+    data = {
+        "url": "https://10.0.0.1/callback",
+        "bearer_token": "some-unique-string",
+        "updated_by_id": str(sample_service.users[0].id),
+    }
+
+    with set_config(notify_api, "FF_CALLBACK_SSRF_PROTECTION", False):
+        admin_request.post(endpoint, service_id=sample_service.id, _data=data, _expected_status=201)
+
+    mock_callback_url_validation.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "url, expected_error",
+    [
+        (
+            "http://example.com/callback",
+            {"errors": [{"error": "ValidationError", "message": "url is not a valid https url"}], "status_code": 400},
+        ),
+        ("https://localhost./callback", {"result": "error", "message": "Callback URL must not point to localhost"}),
+        ("https://sub.localhost/callback", {"result": "error", "message": "Callback URL must not point to localhost"}),
+        ("https://[::1]/callback", {"result": "error", "message": "Callback URL must not point to localhost"}),
+    ],
+)
+def test_create_callback_api_without_ssrf_protection_returns_previous_errors(
+    notify_api, admin_request, sample_service, url, expected_error
+):
+    data = {
+        "url": url,
+        "bearer_token": "some-unique-string",
+        "updated_by_id": str(sample_service.users[0].id),
+    }
+
+    with set_config(notify_api, "FF_CALLBACK_SSRF_PROTECTION", False):
+        response = admin_request.post(
+            "service_callback.create_service_callback_api",
+            service_id=sample_service.id,
+            _data=data,
+            _expected_status=400,
+        )
+
+    assert response == expected_error

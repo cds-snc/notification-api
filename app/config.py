@@ -175,6 +175,8 @@ class Config(object):
     FF_BENCHMARK_ENDPOINT = env.bool("FF_BENCHMARK_ENDPOINT", False)
     # Timestamp in epoch milliseconds to seed the bounce rate. We will seed data for (24, the below config) included.
     FF_BOUNCE_RATE_SEED_EPOCH_MS = os.getenv("FF_BOUNCE_RATE_SEED_EPOCH_MS", False)
+    # Temporary flag for the SSRF protection on user-provided callback URLs. Off restores the previous behaviour.
+    FF_CALLBACK_SSRF_PROTECTION = env.bool("FF_CALLBACK_SSRF_PROTECTION", False)
     # Feature flag to enable custom retry policies such as lowering retry period for certain priority lanes.
     FF_CELERY_CUSTOM_TASK_PARAMS = env.bool("FF_CELERY_CUSTOM_TASK_PARAMS", True)
     FF_CLOUDWATCH_METRICS_ENABLED = env.bool("FF_CLOUDWATCH_METRICS_ENABLED", False)
@@ -766,6 +768,7 @@ class Config(object):
 
 class Development(Config):
     DEBUG = True
+    FF_CALLBACK_SSRF_PROTECTION = env.bool("FF_CALLBACK_SSRF_PROTECTION", True)
 
     # CSV_UPLOAD_BUCKET_NAME = 'development-notifications-csv-upload'
     TEST_LETTERS_BUCKET_NAME = "development-test-letters"
@@ -870,6 +873,7 @@ class ProductionFF(Test):
     """Test configuration with feature flags turned off for production parity testing"""
 
     NOTIFY_ENVIRONMENT = "production_ff"
+    FF_CALLBACK_SSRF_PROTECTION = False
 
 
 class Staging(Production):

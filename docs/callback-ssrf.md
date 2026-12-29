@@ -1,5 +1,32 @@
 # Callback SSRF protection
 
+## Feature flag
+
+SSRF protection is controlled by the temporary `FF_CALLBACK_SSRF_PROTECTION`
+environment variable. Remove it 1-2 weeks after it is enabled in production.
+
+| Environment | Default | Set by |
+|---|---|---|
+| Local development and tests | on | `Development` config class |
+| Deployed dev and staging | on | `notification-manifests` |
+| Production | off | `notification-manifests` |
+
+With the flag off, the API only requires an HTTPS URL that does not reference
+localhost or a loopback address, and workers send callbacks with `requests`
+(redirects followed, proxy environment variables used, no address checks).
+Worker retries, logging and metrics are the same in both modes, so some
+`safe_https` messages and metrics also appear with the flag off.
+
+The API and the Celery workers must use the same value. `notification-admin`
+runs its own URL health check and needs the same flag.
+
+To roll back, set the flag to `false` for all components. Callbacks suspended
+while it was on stay suspended and must be reactivated.
+
+The rest of this document describes the behaviour with the flag on.
+
+## Behaviour
+
 Callback URLs are validated with `notifications_utils.safe_https` before callback
 records are created or updated. Policy failures return HTTP 400 with this
 stable response shape:
@@ -69,6 +96,7 @@ after a worker running the safe transport consumes them; rollout must ensure no
 older workers remain.
 
 Deploy `notifications-utils` 54.3.3 before enabling workers that send callback
-traffic. A rollback must retain the safe callback transport and must not
-restore an ordinary `requests`, `urllib3`, proxy, or hostname-based callback
-client. Keep production egress controls enabled as defense in depth.
+traffic. Apart from turning off the feature flag, a rollback must retain the
+safe callback transport and must not restore an ordinary `requests`, `urllib3`,
+proxy, or hostname-based callback client. Keep production egress controls
+enabled as defense in depth.

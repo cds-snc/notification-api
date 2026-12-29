@@ -6,11 +6,17 @@ from flask import current_app, has_app_context
 from notifications_utils.safe_https import (
     AddressResolver,
     DNSAddressResolver,
+    HTTPSTransportError,
     SafeHTTPSClient,
     SystemAddressResolver,
 )
+from requests import RequestException, request
 
 from app.config import Config
+
+
+def is_callback_ssrf_protection_enabled() -> bool:
+    return current_app.config["FF_CALLBACK_SSRF_PROTECTION"]
 
 
 def get_callback_resolver() -> AddressResolver:
@@ -59,7 +65,8 @@ class CallbackHTTPError(Exception):
 
 
 def post_callback(url, payload, bearer_token, timeout):
-    response = safe_https_client.post(
+    send = _post_with_safe_https if is_callback_ssrf_protection_enabled() else _post_with_requests
+    return send(
         url,
         body=json.dumps(payload),
         headers={
@@ -68,6 +75,22 @@ def post_callback(url, payload, bearer_token, timeout):
         },
         timeout=timeout,
     )
+
+
+def _post_with_safe_https(url, body, headers, timeout):
+    response = safe_https_client.post(url, body=body, headers=headers, timeout=timeout)
     if response.status_code >= 300:
+        raise CallbackHTTPError(response.status_code)
+    return response
+
+
+def _post_with_requests(url, body, headers, timeout):
+    """Previous transport, without SSRF protection. Raises the same exceptions as the safe one."""
+    try:
+        response = request(method="POST", url=url, data=body, headers=headers, timeout=timeout)
+    except RequestException as e:
+        # Retryable, as before. Drop the cause: its message can contain the full callback URL.
+        raise HTTPSTransportError(type(e).__name__) from None
+    if response.status_code >= 400:
         raise CallbackHTTPError(response.status_code)
     return response

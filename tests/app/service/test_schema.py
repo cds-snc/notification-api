@@ -21,6 +21,7 @@ def test_service_callback_api_schema_validates():
 
 
 @pytest.mark.parametrize("url", ["not a url", "https not a url", "http://valid.com"])
+@pytest.mark.usefixtures("notify_api")
 def test_callback_url_validation_rejects_malformed_urls(url):
     with pytest.raises(CallbackURLError) as error:
         validate_callback_url(url)
