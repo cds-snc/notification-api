@@ -95,7 +95,7 @@ not an automated or recurring audit. Existing queued tasks are protected only
 after a worker running the safe transport consumes them; rollout must ensure no
 older workers remain.
 
-Deploy `notifications-utils` 54.3.3 before enabling workers that send callback
+Deploy `notifications-utils` 54.5.0 before enabling workers that send callback
 traffic. Apart from turning off the feature flag, a rollback must retain the
 safe callback transport and must not restore an ordinary `requests`, `urllib3`,
 proxy, or hostname-based callback client. Keep production egress controls
