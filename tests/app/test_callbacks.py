@@ -10,8 +10,10 @@ from notifications_utils.safe_https import (
     SafeHTTPSClient,
     SystemAddressResolver,
 )
+from requests.exceptions import ConnectionError, SSLError, Timeout
 
 from app.callbacks import CallbackHTTPError, callback_origin, get_callback_resolver, post_callback
+from tests.conftest import set_config
 
 
 class Resolver:
@@ -34,9 +36,11 @@ class Connector:
         raise AssertionError("connector should not be called")
 
 
+@pytest.mark.usefixtures("notify_api")
 def test_post_callback_preserves_payload_and_bearer_auth(mocker):
     response = HTTPSResponse(status_code=204, reason="", headers=(), body=b"")
     mocked_post = mocker.patch("app.callbacks.safe_https_client.post", return_value=response)
+    unprotected_request = mocker.patch("app.callbacks.request")
     payload = {"notification_id": "notification-id"}
 
     result = post_callback("https://callback.example/hook", payload, "secret-token", timeout=5)
@@ -51,9 +55,57 @@ def test_post_callback_preserves_payload_and_bearer_auth(mocker):
         },
         timeout=5,
     )
+    unprotected_request.assert_not_called()
+
+
+@pytest.mark.parametrize("status_code", [200, 204, 304])
+def test_post_callback_without_ssrf_protection_uses_requests(notify_api, mocker, status_code):
+    response = mocker.Mock(status_code=status_code)
+    mocked_request = mocker.patch("app.callbacks.request", return_value=response)
+    safe_post = mocker.patch("app.callbacks.safe_https_client.post")
+    payload = {"notification_id": "notification-id"}
+
+    with set_config(notify_api, "FF_CALLBACK_SSRF_PROTECTION", False):
+        result = post_callback("https://10.0.0.1/hook", payload, "secret-token", timeout=5)
+
+    assert result is response
+    mocked_request.assert_called_once_with(
+        method="POST",
+        url="https://10.0.0.1/hook",
+        data=json.dumps(payload),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer secret-token",
+        },
+        timeout=5,
+    )
+    safe_post.assert_not_called()
+
+
+@pytest.mark.parametrize("status_code", [400, 429, 500])
+def test_post_callback_without_ssrf_protection_raises_for_error_status(notify_api, mocker, status_code):
+    mocker.patch("app.callbacks.request", return_value=mocker.Mock(status_code=status_code))
+
+    with set_config(notify_api, "FF_CALLBACK_SSRF_PROTECTION", False), pytest.raises(CallbackHTTPError) as error:
+        post_callback("https://callback.example/hook", {}, "secret-token", timeout=5)
+
+    assert error.value.status_code == status_code
+
+
+@pytest.mark.parametrize("exception", [ConnectionError, SSLError, Timeout])
+def test_post_callback_without_ssrf_protection_raises_retryable_transport_error(notify_api, mocker, exception):
+    mocker.patch("app.callbacks.request", side_effect=exception("https://callback.example/hook?token=secret"))
+
+    with set_config(notify_api, "FF_CALLBACK_SSRF_PROTECTION", False), pytest.raises(HTTPSTransportError) as error:
+        post_callback("https://callback.example/hook?token=secret", {}, "secret-token", timeout=5)
+
+    assert error.value.retryable
+    assert error.value.code == exception.__name__
+    assert "secret" not in str(error.value)
 
 
 @pytest.mark.parametrize("status_code", [301, 302, 307, 400, 429, 500])
+@pytest.mark.usefixtures("notify_api")
 def test_post_callback_raises_for_error_status_without_exposing_response_body(mocker, status_code):
     mocked_post = mocker.patch(
         "app.callbacks.safe_https_client.post",
@@ -92,6 +144,7 @@ def test_callback_origin_excludes_secrets(url, origin):
         ],
     ],
 )
+@pytest.mark.usefixtures("notify_api")
 def test_post_callback_rejects_unsafe_resolver_answers_before_connector(mocker, addresses):
     connector = Connector()
     client = SafeHTTPSClient(resolver=Resolver(addresses), connector=connector)
@@ -104,6 +157,7 @@ def test_post_callback_rejects_unsafe_resolver_answers_before_connector(mocker, 
     client.close()
 
 
+@pytest.mark.usefixtures("notify_api")
 def test_post_callback_propagates_real_safe_transport_failure(mocker):
     connector = Connector(error=TimeoutError())
     client = SafeHTTPSClient(
