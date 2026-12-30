@@ -307,13 +307,19 @@ BRANDING_BOTH_EN = "both_english"
 BRANDING_BOTH_FR = "both_french"
 BRANDING_ORG_BANNER_NEW = "custom_logo_with_background_colour"
 BRANDING_NO_BRANDING = "no_branding"
+BRANDING_FIP = "fip"
 BRANDING_TYPES = [
     BRANDING_ORG_NEW,
     BRANDING_BOTH_EN,
     BRANDING_BOTH_FR,
     BRANDING_ORG_BANNER_NEW,
     BRANDING_NO_BRANDING,
+    BRANDING_FIP,
 ]
+
+# Settings for the admin's FIP signature generator, kept so a generated logo can be edited later.
+FIP_SYMBOLS = ("flag", "arms", "arms-center")
+FIP_LANG_ORDERS = ("en", "fr")
 
 SERVICE_HEADER_TYPES = ("gc_en", "gc_fr", "custom")
 TEMPLATE_HEADER_TYPES = (*SERVICE_HEADER_TYPES, "none")
@@ -331,7 +337,18 @@ class EmailBranding(BaseModel):
     colour = db.Column(db.String(7), nullable=True)
     logo = db.Column(db.String(255), nullable=True)
     name = db.Column(db.String(255), unique=True, nullable=False)
+    # English text. Rendered beside the logo for legacy brand types; used as the
+    # English signature text by the FIP generator for the "fip" brand type.
     text = db.Column(db.String(255), nullable=True)
+    text_fr = db.Column(db.String(255), nullable=True)
+    fip_symbol = db.Column(
+        db.Enum(*FIP_SYMBOLS, name="email_branding_fip_symbol", native_enum=False, create_constraint=True),
+        nullable=True,
+    )
+    fip_lang_order = db.Column(
+        db.Enum(*FIP_LANG_ORDERS, name="email_branding_fip_lang_order", native_enum=False, create_constraint=True),
+        nullable=True,
+    )
     brand_type = db.Column(
         db.String(255),
         db.ForeignKey("branding_type.name"),
@@ -359,6 +376,9 @@ class EmailBranding(BaseModel):
             "logo": self.logo,
             "name": self.name,
             "text": self.text,
+            "text_fr": self.text_fr,
+            "fip_symbol": self.fip_symbol,
+            "fip_lang_order": self.fip_lang_order,
             "brand_type": self.brand_type,
             "organisation_id": str(self.organisation_id) if self.organisation_id else "",
             "alt_text_en": self.alt_text_en,

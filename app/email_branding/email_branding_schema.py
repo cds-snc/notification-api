@@ -1,4 +1,4 @@
-from app.models import BRANDING_TYPES
+from app.models import BRANDING_TYPES, FIP_LANG_ORDERS, FIP_SYMBOLS
 from app.schema_validation.definitions import uuid
 
 post_create_email_branding_schema = {
@@ -9,6 +9,9 @@ post_create_email_branding_schema = {
         "colour": {"type": ["string", "null"]},
         "name": {"type": "string"},
         "text": {"type": ["string", "null"]},
+        "text_fr": {"type": ["string", "null"]},
+        "fip_symbol": {"enum": [*FIP_SYMBOLS, None]},
+        "fip_lang_order": {"enum": [*FIP_LANG_ORDERS, None]},
         "logo": {"type": ["string", "null"]},
         "brand_type": {"enum": BRANDING_TYPES},
         "alt_text_en": {"type": "string"},
@@ -27,6 +30,9 @@ post_update_email_branding_schema = {
         "colour": {"type": ["string", "null"]},
         "name": {"type": ["string", "null"]},
         "text": {"type": ["string", "null"]},
+        "text_fr": {"type": ["string", "null"]},
+        "fip_symbol": {"enum": [*FIP_SYMBOLS, None]},
+        "fip_lang_order": {"enum": [*FIP_LANG_ORDERS, None]},
         "logo": {"type": ["string", "null"]},
         "brand_type": {"enum": BRANDING_TYPES},
         "alt_text_en": {"type": "string"},

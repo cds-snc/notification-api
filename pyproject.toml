@@ -63,7 +63,7 @@ opentelemetry-instrumentation-flask = "0.55b1"
 opentelemetry-instrumentation-redis = "0.55b1"
 opentelemetry-instrumentation-sqlalchemy = "0.55b1"
 # Pin the inline-image renderer until it is included in a tagged release.
-notifications-utils = { git = "https://github.com/cds-snc/notifier-utils.git", rev = "692fb8919101aeca65642362626b11412deb801f" }
+notifications-utils = { git = "https://github.com/cds-snc/notifier-utils.git", branch = "idea/fip-brand-type" }
 pre-commit = "^3.7.1"
 psycopg2-binary = "2.9.11"
 pwnedpasswords = "2.0.0"
