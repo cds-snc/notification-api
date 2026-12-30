@@ -1,6 +1,8 @@
 from datetime import datetime
 from unittest.mock import patch
 
+import pytest
+
 from app import DATETIME_FORMAT, signer_complaint, signer_delivery_status
 from app.notifications.callbacks import (
     _check_and_queue_callback_task,
@@ -10,6 +12,11 @@ from app.notifications.callbacks import (
 from app.notifications.notifications_ses_callback import _check_and_queue_complaint_callback_task
 from tests.app.conftest import create_sample_notification
 from tests.app.db import create_complaint, create_service_callback_api
+
+
+@pytest.fixture(autouse=True)
+def mock_callback_url_validation(mocker):
+    return mocker.patch("app.service.callback_url_validation.validate_safe_https_url")
 
 
 def test_create_delivery_status_callback_data(

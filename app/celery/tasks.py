@@ -12,10 +12,10 @@ from notifications_utils.recipients import (
     RecipientCSV,
     try_validate_and_format_phone_number,
 )
+from notifications_utils.safe_https import HTTPSPolicyError, HTTPSTransportError
 from notifications_utils.statsd_decorators import statsd
 from notifications_utils.template import SMSMessageTemplate, WithSubjectTemplate
 from notifications_utils.timezones import convert_utc_to_local_timezone
-from requests import HTTPError, RequestException, request
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import (
@@ -39,6 +39,7 @@ from app.aws.metrics import (
     put_batch_saving_bulk_created,
     put_batch_saving_bulk_processed,
 )
+from app.callbacks import CallbackHTTPError, callback_origin, post_callback
 from app.config import Config, Priorities, QueueNames
 from app.dao.api_key_dao import update_last_used_api_key
 from app.dao.fact_notification_status_dao import (
@@ -680,32 +681,35 @@ def send_inbound_sms_to_service(self, inbound_sms_id, service_id):
     }
 
     try:
-        response = request(
-            method="POST",
-            url=inbound_api.url,
-            data=json.dumps(data),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": "Bearer {}".format(inbound_api.bearer_token),
-            },
-            timeout=60,
-        )
+        response = post_callback(inbound_api.url, data, inbound_api.bearer_token, timeout=60)
         current_app.logger.debug(
             "send_inbound_sms_to_service sending {} to {}, response {}".format(
-                inbound_sms_id, inbound_api.url, response.status_code
+                inbound_sms_id, callback_origin(inbound_api.url), response.status_code
             )
         )
-        response.raise_for_status()
-    except RequestException as e:
+    except HTTPSPolicyError as e:
+        statsd_client.incr("callback.safe_https.inbound_sms.policy_rejection")
         current_app.logger.warning(
-            "send_inbound_sms_to_service failed for service_id: {} for inbound_sms_id: {} and url: {}. exc: {}".format(
-                service_id, inbound_sms_id, inbound_api.url, e
+            "send_inbound_sms_to_service policy rejected callback for service_id: {} for inbound_sms_id: {}, code: {}".format(
+                service_id, inbound_sms_id, e.code
             )
         )
-        if not isinstance(e, HTTPError) or e.response.status_code >= 500:
+        return
+    except (CallbackHTTPError, HTTPSTransportError) as e:
+        error_code = e.code if isinstance(e, HTTPSTransportError) else e.status_code
+        if isinstance(e, HTTPSTransportError):
+            statsd_client.incr("callback.safe_https.inbound_sms.transport_failure")
+        current_app.logger.warning(
+            "send_inbound_sms_to_service failed for service_id: {} for inbound_sms_id: {} to {}, code: {}".format(
+                service_id, inbound_sms_id, callback_origin(inbound_api.url), error_code
+            )
+        )
+        should_retry = e.retryable if isinstance(e, HTTPSTransportError) else e.status_code >= 500
+        if should_retry:
             try:
                 self.retry(queue=QueueNames.RETRY)
             except self.MaxRetriesExceededError:
+                statsd_client.incr("callback.safe_https.inbound_sms.retry_exhausted")
                 current_app.logger.error(
                     """Retry: send_inbound_sms_to_service has retried the max number of
                      times for service: {} and  inbound_sms {}""".format(service_id, inbound_sms_id)

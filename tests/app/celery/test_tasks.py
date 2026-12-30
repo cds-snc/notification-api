@@ -5,12 +5,11 @@ from unittest import mock
 from unittest.mock import ANY, MagicMock, Mock, call
 
 import pytest
-import requests_mock
 from freezegun import freeze_time
 from notifications_utils.columns import Row
 from notifications_utils.recipients import RecipientCSV
+from notifications_utils.safe_https import HTTPSPolicyError, HTTPSResponse, HTTPSTransportError
 from notifications_utils.template import SMSMessageTemplate, WithSubjectTemplate
-from requests import RequestException
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from tests.app import load_example_csv
 from tests.app.conftest import create_sample_service, create_sample_template
@@ -35,6 +34,7 @@ from app import (
     signer_notification,
     signer_personalisation,
 )
+from app.callbacks import CallbackHTTPError
 from app.celery import provider_tasks, tasks
 from app.celery.tasks import (
     _cache_template_files_for_job,
@@ -76,6 +76,11 @@ from app.models import (
 )
 from app.schemas import service_schema, template_schema
 from celery.exceptions import Retry
+
+
+@pytest.fixture(autouse=True)
+def mock_callback_url_validation(mocker):
+    return mocker.patch("app.service.callback_url_validation.validate_safe_https_url")
 
 
 class AnyStringWith(str):
@@ -2107,7 +2112,7 @@ def test_get_template_class(template_type, expected_class):
 
 
 class TestSendInboundSmsToService:
-    def test_send_inbound_sms_to_service_post_https_request_to_service(self, notify_api, sample_service):
+    def test_send_inbound_sms_to_service_post_https_request_to_service(self, notify_api, sample_service, mocker):
         inbound_api = create_service_inbound_api(
             service=sample_service,
             url="https://some.service.gov.uk/",
@@ -2128,24 +2133,21 @@ class TestSendInboundSmsToService:
             "date_received": inbound_sms.provider_date.strftime(DATETIME_FORMAT),
         }
 
-        with requests_mock.Mocker() as request_mock:
-            request_mock.post(inbound_api.url, json={}, status_code=200)
-            send_inbound_sms_to_service(inbound_sms.id, inbound_sms.service_id)
-        assert request_mock.call_count == 1
-        assert request_mock.request_history[0].url == inbound_api.url
-        assert request_mock.request_history[0].method == "POST"
-        assert request_mock.request_history[0].text == json.dumps(data)
-        assert request_mock.request_history[0].headers["Content-type"] == "application/json"
-        assert request_mock.request_history[0].headers["Authorization"] == "Bearer {}".format(inbound_api.bearer_token)
+        mocked_post = mocker.patch(
+            "app.celery.tasks.post_callback",
+            return_value=HTTPSResponse(status_code=200, reason="", headers=(), body=b""),
+        )
+        send_inbound_sms_to_service(inbound_sms.id, inbound_sms.service_id)
+        mocked_post.assert_called_once_with(inbound_api.url, data, inbound_api.bearer_token, timeout=60)
 
-    def test_send_inbound_sms_to_service_does_not_send_request_when_inbound_sms_does_not_exist(self, notify_api, sample_service):
-        inbound_api = create_service_inbound_api(service=sample_service)
-        with requests_mock.Mocker() as request_mock:
-            request_mock.post(inbound_api.url, json={}, status_code=200)
-            with pytest.raises(SQLAlchemyError):
-                send_inbound_sms_to_service(inbound_sms_id=uuid.uuid4(), service_id=sample_service.id)
-
-        assert request_mock.call_count == 0
+    def test_send_inbound_sms_to_service_does_not_send_request_when_inbound_sms_does_not_exist(
+        self, notify_api, sample_service, mocker
+    ):
+        create_service_inbound_api(service=sample_service)
+        mocked_post = mocker.patch("app.celery.tasks.post_callback")
+        with pytest.raises(SQLAlchemyError):
+            send_inbound_sms_to_service(inbound_sms_id=uuid.uuid4(), service_id=sample_service.id)
+        mocked_post.assert_not_called()
 
     def test_send_inbound_sms_to_service_does_not_sent_request_when_inbound_api_does_not_exist(
         self, notify_api, sample_service, mocker
@@ -2157,13 +2159,13 @@ class TestSendInboundSmsToService:
             provider_date=datetime(2017, 6, 20),
             content="Here is some content",
         )
-        mocked = mocker.patch("requests.request")
+        mocked = mocker.patch("app.celery.tasks.post_callback")
         send_inbound_sms_to_service(inbound_sms.id, inbound_sms.service_id)
 
-        mocked.call_count == 0
+        mocked.assert_not_called()
 
     def test_send_inbound_sms_to_service_retries_if_request_returns_500(self, notify_api, sample_service, mocker):
-        inbound_api = create_service_inbound_api(
+        create_service_inbound_api(
             service=sample_service,
             url="https://some.service.gov.uk/",
             bearer_token="something_unique",
@@ -2177,9 +2179,11 @@ class TestSendInboundSmsToService:
         )
 
         mocked = mocker.patch("app.celery.tasks.send_inbound_sms_to_service.retry")
-        with requests_mock.Mocker() as request_mock:
-            request_mock.post(inbound_api.url, json={}, status_code=500)
-            send_inbound_sms_to_service(inbound_sms.id, inbound_sms.service_id)
+        mocker.patch(
+            "app.celery.tasks.post_callback",
+            side_effect=CallbackHTTPError(500),
+        )
+        send_inbound_sms_to_service(inbound_sms.id, inbound_sms.service_id)
 
         assert mocked.call_count == 1
         assert mocked.call_args[1]["queue"] == "retry-tasks"
@@ -2199,15 +2203,36 @@ class TestSendInboundSmsToService:
         )
 
         mocked = mocker.patch("app.celery.tasks.send_inbound_sms_to_service.retry")
-        mocker.patch("app.celery.tasks.request", side_effect=RequestException())
+        mocker.patch("app.celery.tasks.post_callback", side_effect=HTTPSTransportError("connection_failed"))
 
         send_inbound_sms_to_service(inbound_sms.id, inbound_sms.service_id)
 
         assert mocked.call_count == 1
         assert mocked.call_args[1]["queue"] == "retry-tasks"
 
+    def test_send_inbound_sms_to_service_does_not_retry_policy_failure(self, notify_api, sample_service, mocker):
+        create_service_inbound_api(
+            service=sample_service,
+            url="https://some.service.gov.uk/",
+            bearer_token="something_unique",
+        )
+        inbound_sms = create_inbound_sms(
+            service=sample_service,
+            notify_number="0751421",
+            user_number="447700900111",
+            provider_date=datetime(2017, 6, 20),
+            content="Here is some content",
+        )
+
+        mocked_retry = mocker.patch("app.celery.tasks.send_inbound_sms_to_service.retry")
+        mocker.patch("app.celery.tasks.post_callback", side_effect=HTTPSPolicyError("unsafe_address"))
+
+        send_inbound_sms_to_service(inbound_sms.id, inbound_sms.service_id)
+
+        mocked_retry.assert_not_called()
+
     def test_send_inbound_sms_to_service_does_not_retries_if_request_returns_404(self, notify_api, sample_service, mocker):
-        inbound_api = create_service_inbound_api(
+        create_service_inbound_api(
             service=sample_service,
             url="https://some.service.gov.uk/",
             bearer_token="something_unique",
@@ -2221,11 +2246,13 @@ class TestSendInboundSmsToService:
         )
 
         mocked = mocker.patch("app.celery.tasks.send_inbound_sms_to_service.retry")
-        with requests_mock.Mocker() as request_mock:
-            request_mock.post(inbound_api.url, json={}, status_code=404)
-            send_inbound_sms_to_service(inbound_sms.id, inbound_sms.service_id)
+        mocker.patch(
+            "app.celery.tasks.post_callback",
+            side_effect=CallbackHTTPError(404),
+        )
+        send_inbound_sms_to_service(inbound_sms.id, inbound_sms.service_id)
 
-        mocked.call_count == 0
+        mocked.assert_not_called()
 
 
 class TestProcessIncompleteJob:

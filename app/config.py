@@ -654,6 +654,12 @@ class Config(object):
     CALLBACK_RETRY_BACKOFF_MAX_SECONDS = env.int("CALLBACK_RETRY_BACKOFF_MAX_SECONDS", 300)
     CALLBACK_RETRY_JITTER_FACTOR = float(os.getenv("CALLBACK_RETRY_JITTER_FACTOR", 0.2))
 
+    # Callback DNS resolution policy: bounded dnspython resolver by default,
+    # with an optional fallback to SystemAddressResolver.
+    CALLBACK_DNS_USE_SYSTEM_RESOLVER = env.bool("CALLBACK_DNS_USE_SYSTEM_RESOLVER", False)
+    CALLBACK_DNS_TIMEOUT_SECONDS = float(os.getenv("CALLBACK_DNS_TIMEOUT_SECONDS", 2.0))
+    CALLBACK_DNS_LIFETIME_SECONDS = float(os.getenv("CALLBACK_DNS_LIFETIME_SECONDS", 5.0))
+
     SIMULATED_EMAIL_ADDRESSES = (
         "simulate-delivered@notification.canada.ca",
         "simulate-delivered-2@notification.canada.ca",

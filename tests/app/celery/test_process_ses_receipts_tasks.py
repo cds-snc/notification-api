@@ -54,6 +54,11 @@ from app.notifications.notifications_ses_callback import (
 from celery.exceptions import MaxRetriesExceededError
 
 
+@pytest.fixture(autouse=True)
+def mock_callback_url_validation(mocker):
+    return mocker.patch("app.service.callback_url_validation.validate_safe_https_url")
+
+
 def test_process_ses_results(sample_email_template, mocker):
     mocker.patch("app.celery.process_ses_receipts_tasks.get_annual_limit_notifications_v3", return_value=({}, False))
     mocker.patch("app.annual_limit_client.get_all_notification_counts", return_value={})
